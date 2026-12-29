@@ -192,6 +192,18 @@ pub struct WorldMeta {
     pub is_crimson: bool,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NpcEntry {
+    pub index: usize,
+    pub sprite_id: i32,
+    pub display_name: String,
+    pub tile_x: i32,
+    pub tile_y: i32,
+    pub homeless: bool,
+    pub home_x: i32,
+    pub home_y: i32,
+}
+
 pub struct EditableWorld {
     pub meta: WorldMeta,
     revision: u32,
@@ -201,11 +213,18 @@ pub struct EditableWorld {
     importance_raw: Vec<u8>,
     section_0_raw: Vec<u8>,
     boss_flags_offset: usize,
+    header_spawn_offset: usize,
+    header_game_mode_offset: usize,
+    header_is_crimson_offset: usize,
     /// Row-major `y * width + x`
     pub tiles: Vec<RawTile>,
     global_max_items: Option<i16>,
     pub chests: Vec<EditableChest>,
     sections_3_plus_raw: Vec<u8>,
+    /// Signs (section 3): (text, x, y). Only editable when `signs_present`.
+    pub signs: Vec<(String, i32, i32)>,
+    signs_present: bool,
+    old_signs_len: usize,
     pub chest_positions: Vec<(i32, i32)>,
 }
 
@@ -302,7 +321,35 @@ impl EditableWorld {
             data.len()
         };
         let section_0_raw = data[s0..s1].to_vec();
-        let sections_3_plus_raw = data[s3..].to_vec();
+        let mut sections_3_plus_raw = data[s3..].to_vec();
+        let mut signs: Vec<(String, i32, i32)> = Vec::new();
+        let mut signs_present = false;
+        let mut old_signs_len = 0usize;
+        if section_offsets.len() >= 5 {
+            let len = (section_offsets[4] - section_offsets[3]) as usize;
+            if len <= sections_3_plus_raw.len() {
+                let mut sc = Cursor::new(&sections_3_plus_raw[..len]);
+                let parsed: Result<Vec<(String, i32, i32)>, WldError> = (|| {
+                    let n = sc.read_i16::<LittleEndian>()?.max(0) as usize;
+                    let mut v = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let t = read_7bit_string(&mut sc)?;
+                        let sx = sc.read_i32::<LittleEndian>()?;
+                        let sy = sc.read_i32::<LittleEndian>()?;
+                        v.push((t, sx, sy));
+                    }
+                    Ok(v)
+                })();
+                if let Ok(v) = parsed {
+                    if sc.position() as usize == len {
+                        signs = v;
+                        signs_present = true;
+                        old_signs_len = len;
+                        sections_3_plus_raw = sections_3_plus_raw[len..].to_vec();
+                    }
+                }
+            }
+        }
 
         // Parse Section 0 metadata (supports v279 & v329)
         cur.seek(SeekFrom::Start(section_offsets[0] as u64))?;
@@ -325,6 +372,7 @@ impl EditableWorld {
         }
         let height = cur.read_i32::<LittleEndian>()? as usize;
         let width = cur.read_i32::<LittleEndian>()? as usize;
+        let header_game_mode_offset = (cur.position() - section_offsets[0] as u64) as usize;
         let game_mode = if version >= 209 {
             cur.read_i32::<LittleEndian>()?
         } else if read_bool(&mut cur)? {
@@ -348,6 +396,7 @@ impl EditableWorld {
         for _ in 0..17 {
             let _ = cur.read_i32::<LittleEndian>()?; // treeX(3)+treeStyle(4)+caveBackX(3)+caveBackStyle(4)+ice/jungle/hell(3)
         }
+        let header_spawn_offset = (cur.position() - section_offsets[0] as u64) as usize;
         let spawn_x = cur.read_i32::<LittleEndian>()?;
         let spawn_y = cur.read_i32::<LittleEndian>()?;
         let surface_layer = cur.read_f64::<LittleEndian>()?;
@@ -359,6 +408,7 @@ impl EditableWorld {
         let _eclipse = read_bool(&mut cur)?;
         let dungeon_x = cur.read_i32::<LittleEndian>()?;
         let dungeon_y = cur.read_i32::<LittleEndian>()?;
+        let header_is_crimson_offset = (cur.position() - section_offsets[0] as u64) as usize;
         let is_crimson = read_bool(&mut cur)?;
         let boss_flags_offset = (cur.position() - section_offsets[0] as u64) as usize;
 
@@ -524,10 +574,16 @@ impl EditableWorld {
             importance_raw,
             section_0_raw,
             boss_flags_offset,
+            header_spawn_offset,
+            header_game_mode_offset,
+            header_is_crimson_offset,
             tiles,
             global_max_items,
             chests,
             sections_3_plus_raw,
+            signs,
+            signs_present,
+            old_signs_len,
             chest_positions,
         })
     }
@@ -637,9 +693,193 @@ impl EditableWorld {
         new_s0.extend_from_slice(&self.section_0_raw[rest_start..]);
         let delta = new_prefix_len as isize - rest_start as isize;
         self.boss_flags_offset = (self.boss_flags_offset as isize + delta) as usize;
+        self.header_spawn_offset = (self.header_spawn_offset as isize + delta) as usize;
+        self.header_game_mode_offset = (self.header_game_mode_offset as isize + delta) as usize;
+        self.header_is_crimson_offset = (self.header_is_crimson_offset as isize + delta) as usize;
         self.section_0_raw = new_s0;
         self.meta.name = new_name.to_string();
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit_header_fields(
+        &mut self,
+        game_mode: Option<i32>,
+        is_crimson: Option<bool>,
+        spawn_x: Option<i32>,
+        spawn_y: Option<i32>,
+        time: Option<f64>,
+        day_time: Option<bool>,
+        moon_phase: Option<i32>,
+        blood_moon: Option<bool>,
+        eclipse: Option<bool>,
+    ) -> Result<usize, String> {
+        let mut changed = 0usize;
+        if let Some(gm) = game_mode {
+            if self.meta.version >= 209 {
+                let off = self.header_game_mode_offset;
+                self.section_0_raw[off..off + 4].copy_from_slice(&gm.to_le_bytes());
+            } else {
+                self.section_0_raw[self.header_game_mode_offset] = u8::from(gm > 0);
+            }
+            self.meta.game_mode = gm;
+            changed += 1;
+        }
+        if let Some(ic) = is_crimson {
+            self.section_0_raw[self.header_is_crimson_offset] = u8::from(ic);
+            self.meta.is_crimson = ic;
+            changed += 1;
+        }
+        let sp = self.header_spawn_offset;
+        if let Some(sx) = spawn_x {
+            let clamped = sx.clamp(10, self.meta.width as i32 - 10);
+            self.section_0_raw[sp..sp + 4].copy_from_slice(&clamped.to_le_bytes());
+            self.meta.spawn_x = clamped;
+            changed += 1;
+        }
+        if let Some(sy) = spawn_y {
+            let clamped = sy.clamp(10, self.meta.height as i32 - 10);
+            self.section_0_raw[sp + 4..sp + 8].copy_from_slice(&clamped.to_le_bytes());
+            self.meta.spawn_y = clamped;
+            changed += 1;
+        }
+        if let Some(t) = time {
+            self.section_0_raw[sp + 24..sp + 32].copy_from_slice(&t.to_le_bytes());
+            changed += 1;
+        }
+        if let Some(dt) = day_time {
+            self.section_0_raw[sp + 32] = u8::from(dt);
+            changed += 1;
+        }
+        if let Some(mp) = moon_phase {
+            self.section_0_raw[sp + 33..sp + 37].copy_from_slice(&mp.clamp(0, 7).to_le_bytes());
+            changed += 1;
+        }
+        if let Some(bm) = blood_moon {
+            self.section_0_raw[sp + 37] = u8::from(bm);
+            changed += 1;
+        }
+        if let Some(ec) = eclipse {
+            self.section_0_raw[sp + 38] = u8::from(ec);
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
+    pub fn parse_npcs(&self) -> Result<Vec<NpcEntry>, String> {
+        if self.section_offsets.len() < 5 {
+            return Ok(Vec::new());
+        }
+        let s4 = self.section_offsets[4] as usize;
+        let base = if self.signs_present { 0 } else { s4 - self.section_offsets[3] as usize };
+        let end = if self.section_offsets.len() >= 6 {
+            let s5 = self.section_offsets[5] as usize;
+            base + (s5 - s4)
+        } else {
+            self.sections_3_plus_raw.len()
+        };
+        let slice = &self.sections_3_plus_raw[base..end.min(self.sections_3_plus_raw.len())];
+        let mut cur = Cursor::new(slice);
+        if self.meta.version >= 268 {
+            let count = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())? as usize;
+            for _ in 0..count {
+                let _ = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            }
+        }
+        let mut out = Vec::new();
+        let mut idx = 0usize;
+        while cur.position() < slice.len() as u64 {
+            let active = cur.read_u8().map_err(|e| e.to_string())?;
+            if active == 0 {
+                break;
+            }
+            let sprite_id = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let display_name = read_7bit_string(&mut cur).map_err(|e| e.to_string())?;
+            let px = cur.read_f32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let py = cur.read_f32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let homeless = cur.read_u8().map_err(|e| e.to_string())? != 0;
+            let home_x = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let home_y = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            if self.meta.version >= 213 && cur.read_u8().map_err(|e| e.to_string())? != 0 {
+                let _ = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            }
+            out.push(NpcEntry {
+                index: idx,
+                sprite_id,
+                display_name,
+                tile_x: (px / 16.0).round() as i32,
+                tile_y: (py / 16.0).round() as i32,
+                homeless,
+                home_x,
+                home_y,
+            });
+            idx += 1;
+        }
+        Ok(out)
+    }
+
+    pub fn move_npc(
+        &mut self,
+        target_index: usize,
+        home_x: i32,
+        home_y: i32,
+        move_position: bool,
+        homeless: Option<bool>,
+    ) -> Result<String, String> {
+        if self.section_offsets.len() < 5 {
+            return Err("World has no NPC section.".to_string());
+        }
+        let s4 = self.section_offsets[4] as usize;
+        let base = if self.signs_present { 0 } else { s4 - self.section_offsets[3] as usize };
+        let end = if self.section_offsets.len() >= 6 {
+            let s5 = self.section_offsets[5] as usize;
+            (base + (s5 - s4)).min(self.sections_3_plus_raw.len())
+        } else {
+            self.sections_3_plus_raw.len()
+        };
+        let mut cur = Cursor::new(&self.sections_3_plus_raw[base..end]);
+        if self.meta.version >= 268 {
+            let count = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())? as usize;
+            for _ in 0..count {
+                let _ = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            }
+        }
+        let mut idx = 0usize;
+        while cur.position() < (end - base) as u64 {
+            let active = cur.read_u8().map_err(|e| e.to_string())?;
+            if active == 0 {
+                break;
+            }
+            let _sprite_id = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let display_name = read_7bit_string(&mut cur).map_err(|e| e.to_string())?;
+            let pos_off = base + cur.position() as usize;
+            let _px = cur.read_f32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let _py = cur.read_f32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let homeless_off = base + cur.position() as usize;
+            let _hm = cur.read_u8().map_err(|e| e.to_string())?;
+            let home_off = base + cur.position() as usize;
+            let _hx = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            let _hy = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            if self.meta.version >= 213 && cur.read_u8().map_err(|e| e.to_string())? != 0 {
+                let _ = cur.read_i32::<LittleEndian>().map_err(|e| e.to_string())?;
+            }
+            if idx == target_index {
+                if move_position {
+                    let px = (home_x as f32) * 16.0;
+                    let py = ((home_y - 2) as f32) * 16.0;
+                    self.sections_3_plus_raw[pos_off..pos_off + 4].copy_from_slice(&px.to_le_bytes());
+                    self.sections_3_plus_raw[pos_off + 4..pos_off + 8].copy_from_slice(&py.to_le_bytes());
+                }
+                if let Some(hl) = homeless {
+                    self.sections_3_plus_raw[homeless_off] = u8::from(hl);
+                }
+                self.sections_3_plus_raw[home_off..home_off + 4].copy_from_slice(&home_x.to_le_bytes());
+                self.sections_3_plus_raw[home_off + 4..home_off + 8].copy_from_slice(&home_y.to_le_bytes());
+                return Ok(display_name);
+            }
+            idx += 1;
+        }
+        Err(format!("NPC index {target_index} not found (total {idx})"))
     }
 
     fn boss_flag_rel_offset(&self, name: &str) -> Result<usize, String> {
@@ -730,6 +970,21 @@ impl EditableWorld {
                     out.write_i16::<LittleEndian>(0)?;
                 }
             }
+        }
+        Ok(out)
+    }
+
+    pub fn signs_supported(&self) -> bool {
+        self.signs_present
+    }
+
+    fn encode_signs(&self) -> Result<Vec<u8>, WldError> {
+        let mut out = Vec::new();
+        out.write_i16::<LittleEndian>(self.signs.len() as i16)?;
+        for (t, x, y) in &self.signs {
+            write_7bit_string(&mut out, t)?;
+            out.write_i32::<LittleEndian>(*x)?;
+            out.write_i32::<LittleEndian>(*y)?;
         }
         Ok(out)
     }
@@ -882,6 +1137,8 @@ impl EditableWorld {
 
         let sec1 = self.encode_tiles()?;
         let sec2 = self.encode_chests()?;
+        let sec3 = if self.signs_present { self.encode_signs()? } else { Vec::new() };
+        let sign_delta = if self.signs_present { sec3.len() as i64 - self.old_signs_len as i64 } else { 0 };
         let old_s0_len = (self.section_offsets[1] - self.section_offsets[0]) as i64;
         let old_s1_len = (self.section_offsets[2] - self.section_offsets[1]) as i64;
         let old_s2_len = if self.section_offsets.len() >= 4 {
@@ -897,8 +1154,9 @@ impl EditableWorld {
         new_offsets[1] = (new_offsets[1] as i64 + sec0_delta) as i32;
         new_offsets[2] = (new_offsets[2] as i64 + sec0_delta + sec1_delta) as i32;
         if new_offsets.len() >= 4 {
-            for off in &mut new_offsets[3..] {
-                *off = (*off as i64 + sec0_delta + sec1_delta + sec2_delta) as i32;
+            for (i, off) in new_offsets.iter_mut().enumerate().skip(3) {
+                let extra = if i >= 4 { sign_delta } else { 0 };
+                *off = (*off as i64 + sec0_delta + sec1_delta + sec2_delta + extra) as i32;
             }
         }
 
@@ -907,6 +1165,7 @@ impl EditableWorld {
                 + self.section_0_raw.len()
                 + sec1.len()
                 + sec2.len()
+                + sec3.len()
                 + self.sections_3_plus_raw.len(),
         );
         buf.write_i32::<LittleEndian>(self.meta.version)?;
@@ -923,6 +1182,7 @@ impl EditableWorld {
         buf.write_all(&self.section_0_raw)?;
         buf.write_all(&sec1)?;
         buf.write_all(&sec2)?;
+        buf.write_all(&sec3)?;
         buf.write_all(&self.sections_3_plus_raw)?;
 
         // Atomic-ish write via temp sibling then rename

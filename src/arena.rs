@@ -2137,3 +2137,87 @@ pub fn build_all_items_storage(
         ),
     })
 }
+
+
+// === v0.3.1: Chest label signs ===
+
+/// Place a 2x2 readable Sign (Tile 55) directly above every named chest, with the chest's name as text.
+/// Stale signs (no sign tile at their position) are dropped. Signs are skipped when the space is occupied.
+pub fn label_chests(wld_path: &Path, query: Option<&str>) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, "label_chests")?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    if !w.signs_supported() {
+        return Err("This world's sign section could not be parsed; refusing to edit signs.".to_string());
+    }
+
+    // Drop stale signs whose tile no longer exists
+    let old: Vec<(String, i32, i32)> = std::mem::take(&mut w.signs);
+    for (t, sx, sy) in old {
+        let ok = w
+            .tile_at(sx.max(0) as usize, sy.max(0) as usize)
+            .map(|c| c.active && matches!(c.tile_id, 55 | 85 | 425))
+            .unwrap_or(false);
+        if ok {
+            w.signs.push((t, sx, sy));
+        }
+    }
+
+    let q = query.map(|s| s.to_ascii_lowercase());
+    let chests: Vec<(i32, i32, String)> = w.chests.iter().map(|c| (c.x, c.y, c.name.clone())).collect();
+    let mut touched = HashSet::new();
+    let mut placed = 0usize;
+    let mut skipped = 0usize;
+
+    for (cx, cy, name) in chests {
+        if name.trim().is_empty() || cx < 0 || cy < 2 {
+            continue;
+        }
+        if let Some(q) = &q {
+            if !name.to_ascii_lowercase().contains(q) {
+                continue;
+            }
+        }
+        let (sx, sy) = (cx as usize, (cy - 2) as usize);
+        let mut free = true;
+        for dy in 0..2usize {
+            for dx in 0..2usize {
+                match w.tile_at(sx + dx, sy + dy) {
+                    Some(c) if !c.active => {}
+                    _ => free = false,
+                }
+            }
+        }
+        if !free {
+            skipped += 1;
+            continue;
+        }
+        for dy in 0..2usize {
+            for dx in 0..2usize {
+                if let Some(c) = w.tile_at_mut(sx + dx, sy + dy) {
+                    let (wid, wc) = (c.wall_id, c.wall_color);
+                    *c = RawTile::framed(55, (dx * 18) as i16, (dy * 18) as i16, wid, wc);
+                    touched.insert((sx + dx, sy + dy));
+                }
+            }
+        }
+        w.signs.retain(|(_, x, y)| !(*x == sx as i32 && *y == sy as i32));
+        w.signs.push((name, sx as i32, sy as i32));
+        placed += 1;
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &touched, false, true)
+            .map_err(|e| e.to_string())?;
+        twld_synced = true;
+    }
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: touched.len(),
+        skipped_chests: skipped,
+        summary: format!("Placed {placed} label sign(s) above chests ({skipped} skipped, space occupied)"),
+    })
+}

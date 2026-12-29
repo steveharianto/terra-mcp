@@ -1,6 +1,6 @@
 [package]
 name = "terra-mcp"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Local MCP server for safe Terraria + tModLoader world-file inspection and arena building"
 
@@ -11,3 +11,5 @@ byteorder = "1"
 flate2 = "1"
 dirs = "6"
 thiserror = "2"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }

@@ -2,11 +2,14 @@
 
 mod arena;
 mod blueprint;
+mod bridge;
 mod catalog;
 mod history;
 mod mcp;
+mod player;
 mod twld;
 mod wld;
+mod world_dyn;
 mod world_query;
 
 use std::path::Path;
@@ -22,6 +25,17 @@ fn main() {
             Ok(entry) => {
                 println!("{}", serde_json::to_string_pretty(&entry).unwrap());
             }
+            Err(e) => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.len() >= 3 && args[1] == "label-chests" {
+        match arena::label_chests(Path::new(&args[2]), args.get(3).map(String::as_str)) {
+            Ok(r) => println!("{}", serde_json::to_string_pretty(&r).unwrap()),
             Err(e) => {
                 eprintln!("Error: {e}");
                 std::process::exit(1);

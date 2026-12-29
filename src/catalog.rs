@@ -590,6 +590,14 @@ pub fn list_item_catalog(
 
     let all_items = if source.eq_ignore_ascii_case("vanilla") || source.eq_ignore_ascii_case("terraria") {
         load_vanilla_items(wld_path)
+    } else if source.eq_ignore_ascii_case("all") {
+        let mut combined = load_vanilla_items(wld_path);
+        for m in &installed_mods {
+            if let Ok(mut items) = load_mod_items(&m.mod_name) {
+                combined.append(&mut items);
+            }
+        }
+        combined
     } else if source.eq_ignore_ascii_case("mods") || source.eq_ignore_ascii_case("list_mods") {
         return Ok(CatalogResponse {
             source: source.to_string(),

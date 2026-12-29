@@ -5,8 +5,11 @@ use serde_json::{json, Value};
 
 use crate::arena;
 use crate::blueprint;
+use crate::bridge;
 use crate::catalog;
 use crate::history;
+use crate::player;
+use crate::world_dyn;
 use crate::world_query;
 
 fn tool_definitions() -> Value {
@@ -564,6 +567,379 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["wld_path"]
             }
+        },
+        {
+            "name": "label_chests",
+            "description": "Place a readable Sign above every named chest showing the chest's name (e.g. its storage category). Optional name substring filter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "wld_path": { "type": "string" }, "query": { "type": "string" } },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "live_status",
+            "description": "Check whether the in-game TerraMcpBridge tModLoader mod is running and connected (reads %LOCALAPPDATA%\\terra-mcp\\bridge.json and pings GET /ping).",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        },
+        {
+            "name": "live_player_stats",
+            "description": "Read the active local player's live stats, coordinates, depth layer, damage/crit multipliers, mobility, buffs, active biomes, world time, and active bosses from a running tModLoader session.",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        },
+        {
+            "name": "live_inventory",
+            "description": "Read the active local player's live hotbar, inventory, coins, ammo, armor, accessories, social slots, misc equips, and optionally all 4 personal banks (Piggy Bank, Safe, Defender's Forge, Void Vault).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_banks": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_inspect_region",
+            "description": "Inspect live tiles in the running tModLoader world (centered on the player by default, or at explicit x/y coordinates). Returns counts, top unique tile names (vanilla + modded), and a compact ASCII preview.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Tile X coordinate, or X offset from player when relative_to_player is true." },
+                    "y": { "type": "integer", "description": "Tile Y coordinate, or Y offset from player when relative_to_player is true." },
+                    "width": { "type": "integer", "default": 40 },
+                    "height": { "type": "integer", "default": 25 },
+                    "relative_to_player": { "type": "boolean", "description": "Defaults to true when x or y is omitted." }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_undo",
+            "description": "Pop and restore the most recent in-memory tile snapshot in the running tModLoader session via TerraMcpBridge.",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        },
+        {
+            "name": "find_tiles",
+            "description": "Search a world region by vanilla tile ID, wall ID, liquid type, wire color, or paint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer", "default": 0 },
+                    "y": { "type": "integer", "default": 0 },
+                    "width": { "type": "integer", "default": 8400 },
+                    "height": { "type": "integer", "default": 2400 },
+                    "tile_id": { "type": "integer" },
+                    "wall_id": { "type": "integer" },
+                    "liquid_type": { "type": "string" },
+                    "wire_color": { "type": "string" },
+                    "paint": { "type": "integer" },
+                    "limit": { "type": "integer", "default": 100 }
+                },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "replace_region",
+            "description": "Bulk search-and-replace matching tiles, walls, liquids, or paints across any rectangle (set_tile=-1 clears active tile).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "match_tile": { "type": "integer" },
+                    "match_wall": { "type": "integer" },
+                    "match_liquid": { "type": "string" },
+                    "set_tile": { "type": "integer" },
+                    "set_frame_x": { "type": "integer", "default": 0 },
+                    "set_frame_y": { "type": "integer", "default": 0 },
+                    "set_wall": { "type": "integer" },
+                    "set_liquid_type": { "type": "string" },
+                    "set_liquid_amount": { "type": "integer", "default": 255 },
+                    "set_tile_paint": { "type": "integer" },
+                    "set_wall_paint": { "type": "integer" }
+                },
+                "required": ["wld_path", "x", "y", "width", "height"]
+            }
+        },
+        {
+            "name": "set_tile_rect",
+            "description": "Generic composable tile/wall/liquid/wire/actuator/shape/paint/coating setter for any rectangle (tile_id=-1 clears active tile).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "tile_id": { "type": "integer" },
+                    "frame_x": { "type": "integer", "default": 0 },
+                    "frame_y": { "type": "integer", "default": 0 },
+                    "wall_id": { "type": "integer" },
+                    "liquid_type": { "type": "string" },
+                    "liquid_amount": { "type": "integer", "default": 255 },
+                    "tile_paint": { "type": "integer" },
+                    "wall_paint": { "type": "integer" },
+                    "shape": { "type": "integer" },
+                    "wire_color": { "type": "string" },
+                    "has_actuator": { "type": "boolean" },
+                    "inactive": { "type": "boolean", "default": false },
+                    "echo_block": { "type": "boolean" },
+                    "echo_wall": { "type": "boolean" },
+                    "illuminant_block": { "type": "boolean" },
+                    "illuminant_wall": { "type": "boolean" }
+                },
+                "required": ["wld_path", "x", "y", "width", "height"]
+            }
+        },
+        {
+            "name": "fill_liquid",
+            "description": "Fill or drain water, lava, honey, shimmer, or none in any rectangle.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "liquid_type": { "type": "string" },
+                    "amount": { "type": "integer", "default": 255 }
+                },
+                "required": ["wld_path", "x", "y", "width", "height", "liquid_type"]
+            }
+        },
+        {
+            "name": "draw_shape",
+            "description": "Procedural geometry builder: draw circle, ellipse, arch, rect, or line with any vanilla tile/wall ID (tile_id=-1 carves air).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "shape_kind": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "rx": { "type": "integer" },
+                    "ry": { "type": "integer", "default": 0 },
+                    "x2": { "type": "integer" },
+                    "y2": { "type": "integer" },
+                    "tile_id": { "type": "integer" },
+                    "wall_id": { "type": "integer" },
+                    "filled": { "type": "boolean", "default": false },
+                    "thickness": { "type": "integer", "default": 1 },
+                    "clear_interior": { "type": "boolean", "default": false }
+                },
+                "required": ["wld_path", "shape_kind", "x", "y", "rx"]
+            }
+        },
+        {
+            "name": "convert_biome",
+            "description": "Convert biome blocks across a region or the whole world (pure, crimson, corruption, hallow).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "target_biome": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" }
+                },
+                "required": ["wld_path", "target_biome"]
+            }
+        },
+        {
+            "name": "search_all_storage",
+            "description": "Search every vanilla chest, modded .twld chest, and Magic Storage network in a world for an item.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "query": { "type": "string" },
+                    "item_id": { "type": "integer" },
+                    "mod_name": { "type": "string" },
+                    "item_name": { "type": "string" },
+                    "limit": { "type": "integer", "default": 100 }
+                },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "edit_world_header",
+            "description": "Edit world name, difficulty (0=Classic,1=Expert,2=Master,3=Journey), evil type, spawn point, time, day_time, moon_phase, blood_moon, or eclipse.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "game_mode": { "type": "integer" },
+                    "is_crimson": { "type": "boolean" },
+                    "spawn_x": { "type": "integer" },
+                    "spawn_y": { "type": "integer" },
+                    "time": { "type": "number" },
+                    "day_time": { "type": "boolean" },
+                    "moon_phase": { "type": "integer" },
+                    "blood_moon": { "type": "boolean" },
+                    "eclipse": { "type": "boolean" }
+                },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "list_npcs",
+            "description": "List all town NPCs with sprite ID, display name, current position, homeless flag, and home coordinates.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "wld_path": { "type": "string" } },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "move_npc",
+            "description": "Reassign a town NPC's home tile (and optionally move its position).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "npc_index": { "type": "integer" },
+                    "home_x": { "type": "integer" },
+                    "home_y": { "type": "integer" },
+                    "move_position": { "type": "boolean", "default": true },
+                    "homeless": { "type": "boolean" }
+                },
+                "required": ["wld_path", "npc_index", "home_x", "home_y"]
+            }
+        },
+        {
+            "name": "list_players",
+            "description": "Auto-scan Terraria and tModLoader player directories for .plr (+ matching .tplr) files.",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        },
+        {
+            "name": "get_player_info",
+            "description": "Read a player's profile, difficulty, HP/Mana, permanent buffs, hair, usedMods, and modData systems.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "plr_path": { "type": "string" } },
+                "required": ["plr_path"]
+            }
+        },
+        {
+            "name": "get_player_inventory",
+            "description": "Read non-empty items (vanilla + modded) from a player container (or all containers: inventory, armor, dye, misc_equips, misc_dyes, piggy_bank, safe, defenders_forge, void_vault).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plr_path": { "type": "string" },
+                    "container": { "type": "string" }
+                },
+                "required": ["plr_path"]
+            }
+        },
+        {
+            "name": "edit_player_stats",
+            "description": "Edit player name, difficulty (0-3), HP/max HP, Mana/max Mana, hair style, extra_accessory (Demon Heart), or unlocked_biome_torches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plr_path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "difficulty": { "type": "integer" },
+                    "stat_life": { "type": "integer" },
+                    "stat_life_max": { "type": "integer" },
+                    "stat_mana": { "type": "integer" },
+                    "stat_mana_max": { "type": "integer" },
+                    "hair": { "type": "integer" },
+                    "extra_accessory": { "type": "boolean" },
+                    "unlocked_biome_torches": { "type": "boolean" }
+                },
+                "required": ["plr_path"]
+            }
+        },
+        {
+            "name": "edit_player_items",
+            "description": "Add, replace, remove, or reforge vanilla (.plr) or modded (.tplr) items in any player container.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plr_path": { "type": "string" },
+                    "container": { "type": "string", "default": "inventory" },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "slot": { "type": "integer" },
+                                "item_id": { "type": "integer", "default": 0 },
+                                "mod_name": { "type": "string" },
+                                "item_name": { "type": "string" },
+                                "stack": { "type": "integer", "default": 1 },
+                                "prefix": { "type": "integer", "default": 0 },
+                                "favorited": { "type": "boolean", "default": false }
+                            },
+                            "required": ["slot"]
+                        }
+                    }
+                },
+                "required": ["plr_path", "edits"]
+            }
+        },
+        {
+            "name": "clone_player",
+            "description": "Clone a .plr (+ matching .tplr if present) to a new player file in the same folder and rename it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_plr": { "type": "string" },
+                    "new_name": { "type": "string" }
+                },
+                "required": ["source_plr", "new_name"]
+            }
+        },
+        {
+            "name": "export_player_preset",
+            "description": "Export a player's full inventory, armor, and vaults to JSON (file or inline).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plr_path": { "type": "string" },
+                    "out_file": { "type": "string" }
+                },
+                "required": ["plr_path"]
+            }
+        },
+        {
+            "name": "import_player_preset",
+            "description": "Import a player preset JSON file or inline JSON string onto a character.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plr_path": { "type": "string" },
+                    "preset": { "type": "string" }
+                },
+                "required": ["plr_path", "preset"]
+            }
+        },
+        {
+            "name": "transfer_items",
+            "description": "Copy or move vanilla/modded items directly between a world chest and a player container ('chest_to_player' or 'player_to_chest').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "plr_path": { "type": "string" },
+                    "direction": { "type": "string" },
+                    "chest_index": { "type": "integer" },
+                    "container": { "type": "string", "default": "inventory" },
+                    "slots": { "type": "array", "items": { "type": "integer" } },
+                    "remove_from_source": { "type": "boolean", "default": false }
+                },
+                "required": ["wld_path", "plr_path", "direction", "chest_index", "slots"]
+            }
         }
     ])
 }
@@ -838,6 +1214,199 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                 args.get("include_debug").and_then(Value::as_bool).unwrap_or(false),
             )?).map_err(|e| e.to_string())?
         }
+        "label_chests" => serde_json::to_value(arena::label_chests(
+            Path::new(get_str("wld_path")?),
+            args.get("query").and_then(Value::as_str),
+        )?).map_err(|e| e.to_string())?,
+        "live_status" => bridge::live_status(),
+        "live_player_stats" => bridge::live_player_stats()?,
+        "live_inventory" => bridge::live_inventory(
+            args.get("include_banks").and_then(Value::as_bool).unwrap_or(true),
+        )?,
+        "live_inspect_region" => bridge::live_inspect_region(
+            args.get("x").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("y").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("width").and_then(Value::as_u64).unwrap_or(40) as u32,
+            args.get("height").and_then(Value::as_u64).unwrap_or(25) as u32,
+            args.get("relative_to_player").and_then(Value::as_bool),
+        )?,
+        "live_undo" => bridge::live_undo()?,
+        "find_tiles" => serde_json::to_value(world_dyn::find_tiles(
+            Path::new(get_str("wld_path")?),
+            args.get("x").and_then(Value::as_u64).unwrap_or(0) as usize,
+            args.get("y").and_then(Value::as_u64).unwrap_or(0) as usize,
+            args.get("width").and_then(Value::as_u64).unwrap_or(8400) as usize,
+            args.get("height").and_then(Value::as_u64).unwrap_or(2400) as usize,
+            args.get("tile_id").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("wall_id").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("liquid_type").and_then(Value::as_str),
+            args.get("wire_color").and_then(Value::as_str),
+            args.get("paint").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize,
+        )?).map_err(|e| e.to_string())?,
+        "replace_region" => serde_json::to_value(world_dyn::replace_region(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            args.get("match_tile").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("match_wall").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("match_liquid").and_then(Value::as_str),
+            args.get("set_tile").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("set_frame_x").and_then(Value::as_i64).unwrap_or(0) as i16,
+            args.get("set_frame_y").and_then(Value::as_i64).unwrap_or(0) as i16,
+            args.get("set_wall").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("set_liquid_type").and_then(Value::as_str),
+            args.get("set_liquid_amount").and_then(Value::as_u64).unwrap_or(255) as u8,
+            args.get("set_tile_paint").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("set_wall_paint").and_then(Value::as_u64).map(|v| v as u8),
+        )?).map_err(|e| e.to_string())?,
+        "set_tile_rect" => serde_json::to_value(world_dyn::set_tile_rect(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            args.get("tile_id").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("frame_x").and_then(Value::as_i64).unwrap_or(0) as i16,
+            args.get("frame_y").and_then(Value::as_i64).unwrap_or(0) as i16,
+            args.get("wall_id").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("liquid_type").and_then(Value::as_str),
+            args.get("liquid_amount").and_then(Value::as_u64).unwrap_or(255) as u8,
+            args.get("tile_paint").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("wall_paint").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("shape").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("wire_color").and_then(Value::as_str),
+            args.get("has_actuator").and_then(Value::as_bool),
+            args.get("inactive").and_then(Value::as_bool).unwrap_or(false),
+            args.get("echo_block").and_then(Value::as_bool),
+            args.get("echo_wall").and_then(Value::as_bool),
+            args.get("illuminant_block").and_then(Value::as_bool),
+            args.get("illuminant_wall").and_then(Value::as_bool),
+        )?).map_err(|e| e.to_string())?,
+        "fill_liquid" => serde_json::to_value(world_dyn::fill_liquid(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            get_str("liquid_type")?,
+            args.get("amount").and_then(Value::as_u64).unwrap_or(255) as u8,
+        )?).map_err(|e| e.to_string())?,
+        "draw_shape" => serde_json::to_value(world_dyn::draw_shape(
+            Path::new(get_str("wld_path")?),
+            get_str("shape_kind")?,
+            args.get("x").and_then(Value::as_i64).ok_or_else(|| "Missing 'x'".to_string())? as i32,
+            args.get("y").and_then(Value::as_i64).ok_or_else(|| "Missing 'y'".to_string())? as i32,
+            args.get("rx").and_then(Value::as_i64).ok_or_else(|| "Missing 'rx'".to_string())? as i32,
+            args.get("ry").and_then(Value::as_i64).unwrap_or(0) as i32,
+            args.get("x2").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("y2").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("tile_id").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("wall_id").and_then(Value::as_u64).map(|v| v as u16),
+            args.get("filled").and_then(Value::as_bool).unwrap_or(false),
+            args.get("thickness").and_then(Value::as_i64).unwrap_or(1) as i32,
+            args.get("clear_interior").and_then(Value::as_bool).unwrap_or(false),
+        )?).map_err(|e| e.to_string())?,
+        "convert_biome" => serde_json::to_value(world_dyn::convert_biome(
+            Path::new(get_str("wld_path")?),
+            get_str("target_biome")?,
+            args.get("x").and_then(Value::as_u64).map(|v| v as usize),
+            args.get("y").and_then(Value::as_u64).map(|v| v as usize),
+            args.get("width").and_then(Value::as_u64).map(|v| v as usize),
+            args.get("height").and_then(Value::as_u64).map(|v| v as usize),
+        )?).map_err(|e| e.to_string())?,
+        "search_all_storage" => serde_json::to_value(world_dyn::search_all_storage(
+            Path::new(get_str("wld_path")?),
+            args.get("query").and_then(Value::as_str),
+            args.get("item_id").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("mod_name").and_then(Value::as_str),
+            args.get("item_name").and_then(Value::as_str),
+            args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize,
+        )?).map_err(|e| e.to_string())?,
+        "edit_world_header" => serde_json::to_value(world_dyn::edit_world_header(
+            Path::new(get_str("wld_path")?),
+            args.get("name").and_then(Value::as_str),
+            args.get("game_mode").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("is_crimson").and_then(Value::as_bool),
+            args.get("spawn_x").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("spawn_y").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("time").and_then(Value::as_f64),
+            args.get("day_time").and_then(Value::as_bool),
+            args.get("moon_phase").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("blood_moon").and_then(Value::as_bool),
+            args.get("eclipse").and_then(Value::as_bool),
+        )?).map_err(|e| e.to_string())?,
+        "list_npcs" => serde_json::to_value(world_dyn::list_npcs(
+            Path::new(get_str("wld_path")?),
+        )?).map_err(|e| e.to_string())?,
+        "move_npc" => serde_json::to_value(world_dyn::move_npc(
+            Path::new(get_str("wld_path")?),
+            get_usize("npc_index")?,
+            args.get("home_x").and_then(Value::as_i64).ok_or_else(|| "Missing 'home_x'".to_string())? as i32,
+            args.get("home_y").and_then(Value::as_i64).ok_or_else(|| "Missing 'home_y'".to_string())? as i32,
+            args.get("move_position").and_then(Value::as_bool).unwrap_or(true),
+            args.get("homeless").and_then(Value::as_bool),
+        )?).map_err(|e| e.to_string())?,
+        "list_players" => serde_json::to_value(player::list_players()).map_err(|e| e.to_string())?,
+        "get_player_info" => serde_json::to_value(player::get_player_info(
+            Path::new(get_str("plr_path")?),
+        )?).map_err(|e| e.to_string())?,
+        "get_player_inventory" => serde_json::to_value(player::get_player_inventory(
+            Path::new(get_str("plr_path")?),
+            args.get("container").and_then(Value::as_str),
+        )?).map_err(|e| e.to_string())?,
+        "edit_player_stats" => serde_json::to_value(player::edit_player_stats(
+            Path::new(get_str("plr_path")?),
+            args.get("name").and_then(Value::as_str),
+            args.get("difficulty").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("stat_life").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("stat_life_max").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("stat_mana").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("stat_mana_max").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("hair").and_then(Value::as_i64).map(|v| v as i32),
+            args.get("extra_accessory").and_then(Value::as_bool),
+            args.get("unlocked_biome_torches").and_then(Value::as_bool),
+        )?).map_err(|e| e.to_string())?,
+        "edit_player_items" => {
+            let edits: Vec<player::PlayerItemEdit> = serde_json::from_value(
+                args.get("edits").cloned().ok_or_else(|| "Missing 'edits' array".to_string())?,
+            ).map_err(|e| format!("Invalid edits: {e}"))?;
+            serde_json::to_value(player::edit_player_items(
+                Path::new(get_str("plr_path")?),
+                args.get("container").and_then(Value::as_str).unwrap_or("inventory"),
+                &edits,
+            )?).map_err(|e| e.to_string())?
+        }
+        "clone_player" => serde_json::to_value(player::clone_player(
+            Path::new(get_str("source_plr")?),
+            get_str("new_name")?,
+        )?).map_err(|e| e.to_string())?,
+        "export_player_preset" => player::export_player_preset(
+            Path::new(get_str("plr_path")?),
+            args.get("out_file").and_then(Value::as_str).map(Path::new),
+        )?,
+        "import_player_preset" => serde_json::to_value(player::import_player_preset(
+            Path::new(get_str("plr_path")?),
+            get_str("preset")?,
+        )?).map_err(|e| e.to_string())?,
+        "transfer_items" => {
+            let slots: Vec<usize> = serde_json::from_value(
+                args.get("slots").cloned().ok_or_else(|| "Missing 'slots' array".to_string())?,
+            ).map_err(|e| format!("Invalid slots: {e}"))?;
+            json!({
+                "summary": player::transfer_items(
+                    Path::new(get_str("wld_path")?),
+                    Path::new(get_str("plr_path")?),
+                    get_str("direction")?,
+                    get_usize("chest_index")?,
+                    args.get("container").and_then(Value::as_str).unwrap_or("inventory"),
+                    &slots,
+                    args.get("remove_from_source").and_then(Value::as_bool).unwrap_or(false),
+                )?
+            })
+        }
         other => return Err(format!("Unknown tool: {other}")),
     };
     serde_json::to_string_pretty(&val).map_err(|e| e.to_string())
@@ -871,7 +1440,7 @@ pub fn run_stdio_server() -> io::Result<()> {
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "terra-mcp", "version": "0.3.0" }
+                    "serverInfo": { "name": "terra-mcp", "version": "0.4.0" }
                 }
             }),
             "tools/list" => json!({

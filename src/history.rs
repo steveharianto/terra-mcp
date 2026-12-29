@@ -58,7 +58,17 @@ pub fn push_snapshot(wld_path: &Path, action: &str) -> Result<HistoryEntry, Stri
         return Err(format!("World file not found: {}", wld_path.display()));
     }
     let _ = backup_file_once(wld_path);
-    let twld_path = wld_path.with_extension("twld");
+    let sidecar_ext = if wld_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("plr"))
+        == Some(true)
+    {
+        "tplr"
+    } else {
+        "twld"
+    };
+    let twld_path = wld_path.with_extension(sidecar_ext);
     let has_twld = twld_path.is_file();
     if has_twld {
         let _ = backup_file_once(&twld_path);
@@ -130,9 +140,19 @@ pub fn undo(wld_path: &Path, snapshot_id: Option<u32>) -> Result<HistoryEntry, S
 
     if entry.has_twld {
         let st = snap_twld_path(&dir, entry.id);
+        let sidecar_ext = if wld_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("plr"))
+            == Some(true)
+        {
+            "tplr"
+        } else {
+            "twld"
+        };
         if st.is_file() {
-            fs::copy(&st, wld_path.with_extension("twld"))
-                .map_err(|e| format!("Failed to restore .twld snapshot: {e}"))?;
+            fs::copy(&st, wld_path.with_extension(sidecar_ext))
+                .map_err(|e| format!("Failed to restore .{sidecar_ext} snapshot: {e}"))?;
         }
     }
 

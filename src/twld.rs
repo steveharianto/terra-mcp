@@ -25,7 +25,7 @@ pub enum TwldError {
 
 /// Lossless NBT representation preserving exact compound field order and list element tags.
 #[derive(Clone, Debug)]
-enum NbtTag {
+pub enum NbtTag {
     Byte(i8),
     Short(i16),
     Int(i32),
@@ -40,7 +40,7 @@ enum NbtTag {
 }
 
 impl NbtTag {
-    fn tag_id(&self) -> u8 {
+    pub fn tag_id(&self) -> u8 {
         match self {
             NbtTag::Byte(_) => 1,
             NbtTag::Short(_) => 2,
@@ -56,21 +56,21 @@ impl NbtTag {
         }
     }
 
-    fn as_compound_mut(&mut self) -> Option<&mut Vec<(String, NbtTag)>> {
+    pub fn as_compound_mut(&mut self) -> Option<&mut Vec<(String, NbtTag)>> {
         match self {
             NbtTag::Compound(v) => Some(v),
             _ => None,
         }
     }
 
-    fn get(&self, key: &str) -> Option<&NbtTag> {
+    pub fn get(&self, key: &str) -> Option<&NbtTag> {
         match self {
             NbtTag::Compound(v) => v.iter().find(|(k, _)| k == key).map(|(_, val)| val),
             _ => None,
         }
     }
 
-    fn as_i32(&self) -> Option<i32> {
+    pub fn as_i32(&self) -> Option<i32> {
         match self {
             NbtTag::Byte(v) => Some(*v as i32),
             NbtTag::Short(v) => Some(*v as i32),
@@ -79,7 +79,7 @@ impl NbtTag {
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             NbtTag::String(s) => Some(s),
             _ => None,
@@ -696,6 +696,173 @@ pub fn read_calamity_boss_flags(twld_path: &Path) -> Vec<String> {
         }
     }
     Vec::new()
+}
+
+pub fn load_nbt_file(path: &Path) -> Result<(String, NbtTag, usize), TwldError> {
+    load_twld_root(path)
+}
+
+pub fn save_nbt_file(
+    path: &Path,
+    root_name: &str,
+    root: &NbtTag,
+    capacity_hint: usize,
+) -> Result<(), TwldError> {
+    save_twld_root(path, root_name, root, capacity_hint)
+}
+
+#[derive(Clone, Debug)]
+pub struct TwldChestItem {
+    pub slot: u8,
+    pub mod_name: String,
+    pub item_id: Option<i32>,
+    pub item_name: String,
+    pub stack: i32,
+    pub prefix: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct TwldStorageNetwork {
+    pub name: String,
+    pub heart_x: i32,
+    pub heart_y: i32,
+    pub items: Vec<TwldChestItem>,
+}
+
+fn parse_nbt_item_entry(tag: &NbtTag, fallback_slot: u8) -> Option<TwldChestItem> {
+    let mod_name = tag.get("mod").and_then(NbtTag::as_str).unwrap_or("Terraria").to_string();
+    let stack = tag.get("stack").and_then(NbtTag::as_i32).unwrap_or(1);
+    if stack <= 0 {
+        return None;
+    }
+    let prefix = tag.get("prefix").and_then(NbtTag::as_i32).unwrap_or(0) as u8;
+    let slot = tag.get("slot").and_then(NbtTag::as_i32).unwrap_or(fallback_slot as i32) as u8;
+    if mod_name.eq_ignore_ascii_case("Terraria") {
+        let id = tag.get("id").and_then(NbtTag::as_i32).unwrap_or(0);
+        if id <= 0 { return None; }
+        Some(TwldChestItem {
+            slot,
+            mod_name,
+            item_id: Some(id),
+            item_name: format!("Item_{id}"),
+            stack,
+            prefix,
+        })
+    } else {
+        let name = tag.get("name").and_then(NbtTag::as_str).unwrap_or("Unknown").to_string();
+        Some(TwldChestItem {
+            slot,
+            mod_name,
+            item_id: None,
+            item_name: name,
+            stack,
+            prefix,
+        })
+    }
+}
+
+/// Read all `.twld` chests and Magic Storage networks (`TEStorageHeart` + `TEStorageUnit`).
+pub fn read_all_storage(
+    twld_path: &Path,
+) -> (Vec<(i32, i32, Vec<TwldChestItem>)>, Vec<TwldStorageNetwork>) {
+    let Ok((_, root, _)) = load_twld_root(twld_path) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut chests = Vec::new();
+    if let Some(NbtTag::List(_, list)) = root.get("chests") {
+        for c in list {
+            let cx = c.get("x").and_then(NbtTag::as_i32).unwrap_or(-1);
+            let cy = c.get("y").and_then(NbtTag::as_i32).unwrap_or(-1);
+            let mut items = Vec::new();
+            if let Some(NbtTag::List(_, ilist)) = c.get("items") {
+                for (i, it) in ilist.iter().enumerate() {
+                    if let Some(parsed) = parse_nbt_item_entry(it, i as u8) {
+                        items.push(parsed);
+                    }
+                }
+            }
+            if !items.is_empty() {
+                chests.push((cx, cy, items));
+            }
+        }
+    }
+
+    let mut hearts: Vec<(i32, i32, String, Vec<(i32, i32)>)> = Vec::new();
+    let mut units: Vec<(i32, i32, Option<(i32, i32)>, Vec<TwldChestItem>)> = Vec::new();
+    if let Some(NbtTag::List(_, tes)) = root.get("tileEntities") {
+        for te in tes {
+            if te.get("mod").and_then(NbtTag::as_str) != Some("MagicStorage") {
+                continue;
+            }
+            let name = te.get("name").and_then(NbtTag::as_str).unwrap_or("");
+            let tx = te.get("X").and_then(NbtTag::as_i32).unwrap_or(0);
+            let ty = te.get("Y").and_then(NbtTag::as_i32).unwrap_or(0);
+            let data = te.get("data");
+            match name {
+                "TEStorageHeart" => {
+                    let hname = data
+                        .and_then(|d| d.get("name"))
+                        .and_then(NbtTag::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let mut upos = Vec::new();
+                    if let Some(NbtTag::List(_, ulist)) = data.and_then(|d| d.get("StorageUnits")) {
+                        for p in ulist {
+                            let ux = p.get("X").or_else(|| p.get("x")).and_then(NbtTag::as_i32);
+                            let uy = p.get("Y").or_else(|| p.get("y")).and_then(NbtTag::as_i32);
+                            if let (Some(ux), Some(uy)) = (ux, uy) {
+                                upos.push((ux, uy));
+                            }
+                        }
+                    }
+                    hearts.push((tx, ty, hname, upos));
+                }
+                "TEStorageUnit" => {
+                    let center = data.and_then(|d| d.get("Center")).and_then(|p| {
+                        let ux = p.get("X").or_else(|| p.get("x")).and_then(NbtTag::as_i32)?;
+                        let uy = p.get("Y").or_else(|| p.get("y")).and_then(NbtTag::as_i32)?;
+                        Some((ux, uy))
+                    });
+                    let mut items = Vec::new();
+                    if let Some(NbtTag::List(_, ilist)) = data.and_then(|d| d.get("Items")) {
+                        for it in ilist {
+                            if let Some(parsed) = parse_nbt_item_entry(it, 0) {
+                                items.push(parsed);
+                            }
+                        }
+                    }
+                    units.push((tx, ty, center, items));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut nets = Vec::new();
+    for (idx, (hx, hy, hname, upos)) in hearts.into_iter().enumerate() {
+        let mut agg: HashMap<(String, String, u8), TwldChestItem> = HashMap::new();
+        for (ux, uy, center, uitems) in &units {
+            if *center == Some((hx, hy)) || upos.iter().any(|&p| p == (*ux, *uy)) {
+                for it in uitems {
+                    let k = (it.mod_name.clone(), it.item_name.clone(), it.prefix);
+                    if let Some(existing) = agg.get_mut(&k) {
+                        existing.stack = existing.stack.saturating_add(it.stack);
+                    } else {
+                        agg.insert(k, it.clone());
+                    }
+                }
+            }
+        }
+        nets.push(TwldStorageNetwork {
+            name: if hname.is_empty() { format!("Storage Heart #{}", idx + 1) } else { hname },
+            heart_x: hx,
+            heart_y: hy,
+            items: agg.into_values().collect(),
+        });
+    }
+
+    (chests, nets)
 }
 
 #[derive(Clone, Debug)]

@@ -6,7 +6,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/steveharianto/terra-mcp?style=for-the-badge&color=4caf50" alt="License" /></a>
-  <img src="https://img.shields.io/badge/VERSION-0.3.0-0096ff?style=for-the-badge" alt="Version 0.3.0" />
+  <img src="https://img.shields.io/badge/VERSION-0.4.0-0096ff?style=for-the-badge" alt="Version 0.4.0" />
   <img src="https://img.shields.io/badge/MCP-2024--11--05%20STDIO-0096ff?style=for-the-badge" alt="MCP Stdio" />
   <img src="https://img.shields.io/badge/RUST-ZERO%20RUNTIME%20DEPS-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Terraria-1.4.4%20%26%201.4.5-3ecf6e?style=for-the-badge" alt="Terraria 1.4.4 & 1.4.5" />
@@ -20,7 +20,7 @@
 
 ---
 
-## Tools (36)
+## Tools (61)
 
 ### Inspection, Catalog & History
 | Tool | Description |
@@ -81,6 +81,38 @@
 | --- | --- |
 | `export_blueprint` | Export any tile rectangle (preserving walls, liquids, wires, actuators, slopes, paints, coatings) as JSON. |
 | `import_blueprint` | Import a blueprint JSON file or inline JSON string at `(dst_x, dst_y)` with optional `flip_x` and `skip_air`. |
+
+### Dynamic World Editing
+| Tool | Description |
+| --- | --- |
+| `find_tiles` | Search a region by vanilla tile ID, wall ID, liquid type, wire color, or paint. |
+| `replace_region` | Bulk search-and-replace matching tiles, walls, liquids, or paints in a rectangle (`set_tile=-1` clears). |
+| `set_tile_rect` | Composable tile/wall/liquid/wire/actuator/shape/paint/coating setter for any rectangle. |
+| `fill_liquid` | Fill or drain `water`, `lava`, `honey`, `shimmer`, or `none` in any rectangle. |
+| `draw_shape` | Procedural geometry: `circle`, `ellipse`, `arch`, `rect`, or `line` with any tile/wall ID. |
+| `convert_biome` | Convert biome blocks (`pure`, `crimson`, `corruption`, `hallow`) across a region or the whole world. |
+| `search_all_storage` | Search every vanilla chest, modded `.twld` chest, and **Magic Storage** network for an item. |
+| `edit_world_header` | Edit name, difficulty, evil type, spawn point, time, `day_time`, `moon_phase`, `blood_moon`, or `eclipse`. |
+| `list_npcs` / `move_npc` | Inspect town NPCs, reassign home tiles, and optionally move their positions. |
+
+### Players (`.plr` + `.tplr`) & Cross-Transfer
+| Tool | Description |
+| --- | --- |
+| `list_players` | Auto-scan `tModLoader\Players` and vanilla `Players` for `.plr` (+ `.tplr`). |
+| `get_player_info` | Read profile, difficulty, HP/Mana, permanent buffs, hair, `usedMods`, and `modData` systems. |
+| `get_player_inventory` | Read vanilla + modded items from `inventory`, `armor`, `dye`, `misc_equips`, `misc_dyes`, `piggy_bank`, `safe`, `defenders_forge`, and `void_vault`. |
+| `edit_player_stats` | Edit name, difficulty, HP/max HP, Mana/max Mana, hair, Demon Heart, and Torch God's Favor. |
+| `edit_player_items` | Add, replace, remove, or reforge vanilla (`.plr`) or modded (`.tplr`) items in any container. |
+| `clone_player` | Clone a `.plr` (+ `.tplr`) to a new character file and rename it. |
+| `export_player_preset` / `import_player_preset` | Save/load player inventory, armor, and vaults as JSON. |
+| `transfer_items` | Copy or move vanilla/modded items between a world chest and a player container. |
+
+### Live In-Game Bridge (`TerraMcpBridge`)
+| Tool | Description |
+| --- | --- |
+| `live_status` | Check if the in-game `TerraMcpBridge` tModLoader mod is running. |
+| `live_player_stats` / `live_inventory` | Read active player stats, buffs, biomes, inventory, and banks live from tModLoader. |
+| `live_inspect_region` / `live_undo` | Inspect live world tiles and undo the latest in-memory bridge tile snapshot. |
 
 ---
 
