@@ -698,6 +698,206 @@ pub fn read_calamity_boss_flags(twld_path: &Path) -> Vec<String> {
     Vec::new()
 }
 
+#[derive(Clone, Debug)]
+pub struct ModdedChestSlot {
+    pub slot: u8,
+    pub mod_name: String,
+    pub item_name: String,
+    pub stack: i32,
+    pub prefix: u8,
+}
+
+fn build_modded_item_tag(item: &ModdedChestSlot) -> NbtTag {
+    let mut fields = vec![
+        ("mod".to_string(), NbtTag::String(item.mod_name.clone())),
+        ("name".to_string(), NbtTag::String(item.item_name.clone())),
+    ];
+    if item.stack > 1 {
+        fields.push(("stack".to_string(), NbtTag::Int(item.stack)));
+    }
+    if item.prefix != 0 {
+        fields.push(("prefix".to_string(), NbtTag::Byte(item.prefix as i8)));
+    }
+    fields.push(("slot".to_string(), NbtTag::Short(item.slot as i16)));
+    NbtTag::Compound(fields)
+}
+
+/// Insert, replace, or clear modded item slots in `.twld`'s `chests` list.
+/// Creates missing chest entries (`{ x, y, items }`) automatically.
+pub fn upsert_chest_items(
+    twld_path: &Path,
+    chest_updates: &[(i32, i32, Vec<ModdedChestSlot>)],
+    clear_slots: &[(i32, i32, Vec<u8>)],
+) -> Result<usize, TwldError> {
+    if chest_updates.is_empty() && clear_slots.is_empty() {
+        return Ok(0);
+    }
+    let (root_name, mut root, raw_len) = load_twld_root(twld_path)?;
+    let mut items_written = 0usize;
+
+    if let Some(root_fields) = root.as_compound_mut() {
+        let chests_idx = match root_fields.iter().position(|(k, _)| k == "chests") {
+            Some(i) => i,
+            None => {
+                root_fields.push(("chests".to_string(), NbtTag::List(10, Vec::new())));
+                root_fields.len() - 1
+            }
+        };
+
+        if let NbtTag::List(elem_tag, chests) = &mut root_fields[chests_idx].1 {
+            *elem_tag = 10;
+            // Index existing chests by (x, y)
+            let mut by_pos: HashMap<(i32, i32), usize> = HashMap::with_capacity(chests.len());
+            for (idx, c) in chests.iter().enumerate() {
+                if let (Some(cx), Some(cy)) = (
+                    c.get("x").and_then(NbtTag::as_i32),
+                    c.get("y").and_then(NbtTag::as_i32),
+                ) {
+                    by_pos.insert((cx, cy), idx);
+                }
+            }
+
+            // Apply clears first
+            for &(cx, cy, ref slots) in clear_slots {
+                if let Some(&idx) = by_pos.get(&(cx, cy)) {
+                    if let Some(cf) = chests[idx].as_compound_mut() {
+                        if let Some((_, NbtTag::List(_, items))) =
+                            cf.iter_mut().find(|(k, _)| k == "items")
+                        {
+                            items.retain(|it| {
+                                let s = it.get("slot").and_then(NbtTag::as_i32).unwrap_or(-1) as u8;
+                                !slots.contains(&s)
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Apply upserts
+            for &(cx, cy, ref new_slots) in chest_updates {
+                if new_slots.is_empty() {
+                    continue;
+                }
+                let idx = match by_pos.get(&(cx, cy)).copied() {
+                    Some(i) => i,
+                    None => {
+                        let i = chests.len();
+                        chests.push(NbtTag::Compound(vec![
+                            ("items".to_string(), NbtTag::List(10, Vec::new())),
+                            ("x".to_string(), NbtTag::Int(cx)),
+                            ("y".to_string(), NbtTag::Int(cy)),
+                        ]));
+                        by_pos.insert((cx, cy), i);
+                        i
+                    }
+                };
+                if let Some(cf) = chests[idx].as_compound_mut() {
+                    let items_idx = match cf.iter().position(|(k, _)| k == "items") {
+                        Some(i) => i,
+                        None => {
+                            cf.push(("items".to_string(), NbtTag::List(10, Vec::new())));
+                            cf.len() - 1
+                        }
+                    };
+                    if let NbtTag::List(it_tag, items) = &mut cf[items_idx].1 {
+                        *it_tag = 10;
+                        let target_slots: HashSet<u8> = new_slots.iter().map(|s| s.slot).collect();
+                        items.retain(|it| {
+                            let s = it.get("slot").and_then(NbtTag::as_i32).unwrap_or(-1);
+                            !(s >= 0 && target_slots.contains(&(s as u8)))
+                        });
+                        for slot_entry in new_slots {
+                            items.push(build_modded_item_tag(slot_entry));
+                            items_written += 1;
+                        }
+                    }
+                }
+            }
+
+            // Drop any empty chest entries we might have cleared out
+            chests.retain(|c| match c.get("items") {
+                Some(NbtTag::List(_, items)) => !items.is_empty(),
+                _ => false,
+            });
+        }
+    }
+
+    save_twld_root(twld_path, &root_name, &root, raw_len + items_written * 64)?;
+    Ok(items_written)
+}
+
+/// Remove chest entries from `.twld`. If `remove_coords` is `None`, clears all chests.
+#[allow(dead_code)]
+pub fn clear_twld_chests(
+    twld_path: &Path,
+    remove_coords: Option<&HashSet<(i32, i32)>>,
+) -> Result<usize, TwldError> {
+    let (root_name, mut root, raw_len) = load_twld_root(twld_path)?;
+    let mut removed = 0usize;
+    if let Some(root_fields) = root.as_compound_mut() {
+        if let Some((_, NbtTag::List(_, chests))) =
+            root_fields.iter_mut().find(|(k, _)| k == "chests")
+        {
+            let before = chests.len();
+            match remove_coords {
+                None => chests.clear(),
+                Some(set) => chests.retain(|c| {
+                    let cx = c.get("x").and_then(NbtTag::as_i32).unwrap_or(-1);
+                    let cy = c.get("y").and_then(NbtTag::as_i32).unwrap_or(-1);
+                    !set.contains(&(cx, cy))
+                }),
+            }
+            removed = before.saturating_sub(chests.len());
+        }
+    }
+    if removed > 0 {
+        save_twld_root(twld_path, &root_name, &root, raw_len)?;
+    }
+    Ok(removed)
+}
+
+/// Fast full-world reset of `.twld` `tileData` (and optionally `wallData` and `chests`).
+/// Preserves `0header`, `modData`, `tileMap`/`wallMap`, `npcs`, and `tileEntities`.
+pub fn clear_all_twld_tiles(
+    twld_path: &Path,
+    width: usize,
+    height: usize,
+    clear_walls: bool,
+    clear_chests: bool,
+) -> Result<(), TwldError> {
+    let (root_name, mut root, _raw_len) = load_twld_root(twld_path)?;
+    let empty_len = width * height * 2;
+
+    if let Some(root_fields) = root.as_compound_mut() {
+        if let Some((_, tiles_tag)) = root_fields.iter_mut().find(|(k, _)| k == "tiles") {
+            if let Some(fields) = tiles_tag.as_compound_mut() {
+                if let Some((_, NbtTag::ByteArray(tile_bytes))) =
+                    fields.iter_mut().find(|(k, _)| k == "tileData")
+                {
+                    *tile_bytes = vec![0u8; empty_len];
+                }
+                if clear_walls {
+                    if let Some((_, NbtTag::ByteArray(wall_bytes))) =
+                        fields.iter_mut().find(|(k, _)| k == "wallData")
+                    {
+                        *wall_bytes = vec![0u8; empty_len];
+                    }
+                }
+            }
+        }
+        if clear_chests {
+            if let Some((_, NbtTag::List(_, chests))) =
+                root_fields.iter_mut().find(|(k, _)| k == "chests")
+            {
+                chests.clear();
+            }
+        }
+    }
+
+    save_twld_root(twld_path, &root_name, &root, empty_len * 2 + 1024 * 64)?;
+    Ok(())
+}
+
 /// Set or clear a Calamity `DownedBossSystem.downedFlags` entry. Returns `Ok(true)` if changed.
 pub fn set_calamity_boss_flag(
     twld_path: &Path,

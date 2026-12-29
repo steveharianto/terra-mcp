@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog;
 use crate::history;
 use crate::twld::{
-    list_modded_palette as twld_list_palette, place_modded_tiles as twld_place_tiles,
-    place_modded_walls as twld_place_walls, read_calamity_boss_flags, set_calamity_boss_flag,
-    sync_cleared_tiles,
+    clear_all_twld_tiles, list_modded_palette as twld_list_palette,
+    place_modded_tiles as twld_place_tiles, place_modded_walls as twld_place_walls,
+    read_calamity_boss_flags, set_calamity_boss_flag, sync_cleared_tiles, upsert_chest_items,
+    ModdedChestSlot,
 };
 use crate::wld::{EditableWorld, RawTile, LIQUID_HONEY, LIQUID_NONE};
 
@@ -1088,13 +1090,18 @@ pub struct ChestSummary {
     pub items: Vec<ChestSlotInfo>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct ChestSlotEdit {
     pub slot: usize,
+    #[serde(default)]
     pub item_id: i32,
     pub stack: i16,
     #[serde(default)]
     pub prefix: u8,
+    #[serde(default)]
+    pub mod_name: Option<String>,
+    #[serde(default)]
+    pub item_name: Option<String>,
 }
 
 pub fn list_chests(
@@ -1159,6 +1166,8 @@ pub fn edit_chest(
         chest.name = new_name.to_string();
     }
     let mut changed_slots = 0usize;
+    let mut modded_upserts: Vec<ModdedChestSlot> = Vec::new();
+    let mut twld_clear_slots: Vec<u8> = Vec::new();
     for edit in set_slots {
         if edit.slot >= chest.max_items {
             return Err(format!(
@@ -1166,18 +1175,59 @@ pub fn edit_chest(
                 edit.slot, chest.max_items
             ));
         }
-        if edit.stack <= 0 || edit.item_id <= 0 {
+        let is_modded = edit
+            .mod_name
+            .as_deref()
+            .map(|m| !m.is_empty() && !m.eq_ignore_ascii_case("Terraria"))
+            .unwrap_or(false)
+            && edit.item_name.as_deref().map(|n| !n.is_empty()).unwrap_or(false);
+
+        if edit.stack <= 0 {
             chest.items[edit.slot] = (0, 0, 0);
+            twld_clear_slots.push(edit.slot as u8);
+        } else if is_modded {
+            // Modded items live in .twld chests; clear vanilla slot in .wld.
+            chest.items[edit.slot] = (0, 0, 0);
+            modded_upserts.push(ModdedChestSlot {
+                slot: edit.slot as u8,
+                mod_name: edit.mod_name.clone().unwrap(),
+                item_name: edit.item_name.clone().unwrap(),
+                stack: edit.stack as i32,
+                prefix: edit.prefix,
+            });
+        } else if edit.item_id <= 0 {
+            chest.items[edit.slot] = (0, 0, 0);
+            twld_clear_slots.push(edit.slot as u8);
         } else {
             chest.items[edit.slot] = (edit.stack, edit.item_id, edit.prefix);
+            twld_clear_slots.push(edit.slot as u8);
         }
         changed_slots += 1;
     }
     let (cx, cy) = (chest.x, chest.y);
     let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if !modded_upserts.is_empty() || !twld_clear_slots.is_empty() {
+        if let Some(twld) = sibling_twld(wld_path) {
+            let updates = if modded_upserts.is_empty() {
+                Vec::new()
+            } else {
+                vec![(cx, cy, modded_upserts)]
+            };
+            let clears = if twld_clear_slots.is_empty() {
+                Vec::new()
+            } else {
+                vec![(cx, cy, twld_clear_slots)]
+            };
+            let _ = upsert_chest_items(&twld, &updates, &clears).map_err(|e| e.to_string())?;
+            twld_synced = true;
+        } else if !modded_upserts.is_empty() {
+            return Err("Modded chest items require a matching .twld file.".to_string());
+        }
+    }
     Ok(EditResult {
         wld_path: wld_path.to_string_lossy().into_owned(),
-        twld_synced: false,
+        twld_synced,
         backup_created: bak.is_some(),
         tiles_modified: changed_slots,
         skipped_chests: 0,
@@ -1679,6 +1729,411 @@ pub fn place_minecart_track(
         summary: format!(
             "Placed {} minecart track tile(s) at ({x},{y}) with headroom={clear_headroom}",
             x1.saturating_sub(x)
+        ),
+    })
+}
+
+// === v0.3.0: Clear World, Place Chest & All-Items Storage Hall Builder ===
+
+pub fn clear_world(
+    wld_path: &Path,
+    clear_walls: bool,
+    clear_liquids: bool,
+    clear_chests: bool,
+    keep_spawn_platform: bool,
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, "clear_world")?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let total = w.meta.width * w.meta.height;
+    let protected = if clear_chests {
+        HashSet::new()
+    } else {
+        w.protected_chest_cells()
+    };
+
+    for y in 0..w.meta.height {
+        for x in 0..w.meta.width {
+            if protected.contains(&(x, y)) {
+                continue;
+            }
+            if let Some(cell) = w.tile_at_mut(x, y) {
+                cell.active = false;
+                cell.tile_id = 0;
+                cell.frame_x = 0;
+                cell.frame_y = 0;
+                cell.tile_color = 0;
+                cell.b2_extra = 0;
+                cell.b3_extra = 0;
+                cell.b4 = 0;
+                if clear_walls {
+                    cell.wall_id = 0;
+                    cell.wall_color = 0;
+                }
+                if clear_liquids {
+                    cell.liquid_amount = 0;
+                    cell.liquid_type = LIQUID_NONE;
+                }
+            }
+        }
+    }
+
+    if clear_chests {
+        w.chests.clear();
+        w.chest_positions.clear();
+    }
+
+    if keep_spawn_platform {
+        let sx = w.meta.spawn_x.max(10) as usize;
+        let sy = w.meta.spawn_y.max(2) as usize;
+        let x0 = sx.saturating_sub(10);
+        let x1 = (sx + 10).min(w.meta.width.saturating_sub(1));
+        for xx in x0..=x1 {
+            if let Some(c) = w.tile_at_mut(xx, sy) {
+                *c = RawTile::solid(30, c.wall_id, c.wall_color);
+            }
+        }
+        for tx in [x0, sx, x1] {
+            if sy > 0 {
+                if let Some(c) = w.tile_at_mut(tx, sy - 1) {
+                    *c = RawTile::framed(4, 0, 0, c.wall_id, c.wall_color);
+                }
+            }
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        clear_all_twld_tiles(&twld, w.meta.width, w.meta.height, clear_walls, clear_chests)
+            .map_err(|e| e.to_string())?;
+        twld_synced = true;
+    }
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: total,
+        skipped_chests: protected.len() / 4,
+        summary: format!(
+            "Cleared entire {}x{} world (walls={}, liquids={}, chests={}, spawn_platform={})",
+            w.meta.width, w.meta.height, clear_walls, clear_liquids, clear_chests, keep_spawn_platform
+        ),
+    })
+}
+
+pub fn place_chest(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    name: &str,
+    style: i16,
+    items: &[ChestSlotEdit],
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("place_chest '{name}' at ({x},{y})"))?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+
+    // Ensure 2 solid support tiles underneath the chest if air
+    if y + 2 < w.meta.height {
+        for dx in 0..2usize {
+            let tx = x + dx;
+            if let Some(c) = w.tile_at_mut(tx, y + 2) {
+                if !c.active {
+                    *c = RawTile::solid(30, c.wall_id, c.wall_color);
+                }
+            }
+        }
+    }
+
+    let chest_idx = w.add_chest(x as i32, y as i32, name.to_string(), style)?;
+    let max_items = w.chests[chest_idx].max_items;
+    let mut modded_upserts = Vec::new();
+    let mut vanilla_count = 0usize;
+
+    for edit in items {
+        if edit.slot >= max_items || edit.stack <= 0 {
+            continue;
+        }
+        let is_modded = edit
+            .mod_name
+            .as_deref()
+            .map(|m| !m.is_empty() && !m.eq_ignore_ascii_case("Terraria"))
+            .unwrap_or(false)
+            && edit.item_name.as_deref().map(|n| !n.is_empty()).unwrap_or(false);
+
+        if is_modded {
+            modded_upserts.push(ModdedChestSlot {
+                slot: edit.slot as u8,
+                mod_name: edit.mod_name.clone().unwrap(),
+                item_name: edit.item_name.clone().unwrap(),
+                stack: edit.stack as i32,
+                prefix: edit.prefix,
+            });
+        } else if edit.item_id > 0 {
+            w.chests[chest_idx].items[edit.slot] = (edit.stack, edit.item_id, edit.prefix);
+            vanilla_count += 1;
+        }
+    }
+
+    let mut footprint = HashSet::new();
+    for dy in 0..2usize {
+        for dx in 0..2usize {
+            footprint.insert((x + dx, y + dy));
+        }
+    }
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &footprint, false, true)
+            .map_err(|e| e.to_string())?;
+        if !modded_upserts.is_empty() {
+            let _ = upsert_chest_items(&twld, &[(x as i32, y as i32, modded_upserts.clone())], &[])
+                .map_err(|e| e.to_string())?;
+        }
+        twld_synced = true;
+    } else if !modded_upserts.is_empty() {
+        return Err("Modded chest items require a matching .twld file.".to_string());
+    }
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: 4 + vanilla_count + modded_upserts.len(),
+        skipped_chests: 0,
+        summary: format!(
+            "Placed chest #{chest_idx} '{name}' at ({x},{y}) with {vanilla_count} vanilla + {} modded item(s)",
+            modded_upserts.len()
+        ),
+    })
+}
+
+#[derive(Serialize)]
+pub struct StorageHallResult {
+    pub wld_path: String,
+    pub twld_synced: bool,
+    pub chests_created: usize,
+    pub vanilla_items_placed: usize,
+    pub modded_items_placed: usize,
+    pub floors: usize,
+    pub hall_x: usize,
+    pub hall_y: usize,
+    pub hall_width: usize,
+    pub hall_height: usize,
+    pub categories: Vec<String>,
+    pub summary: String,
+}
+
+enum HallItem {
+    Vanilla(i32),
+    Modded { mod_name: String, item_name: String },
+}
+
+pub fn build_all_items_storage(
+    wld_path: &Path,
+    x: Option<usize>,
+    y: Option<usize>,
+    include_vanilla: bool,
+    mods: &[String],
+    stack_size: i32,
+    chests_per_row: usize,
+    floor_tile: u16,
+    wall_id: u16,
+    chest_style: i16,
+    include_debug: bool,
+) -> Result<StorageHallResult, String> {
+    let twld_opt = sibling_twld(wld_path);
+    if !mods.is_empty() && twld_opt.is_none() {
+        return Err("Cannot populate modded items without a matching .twld file.".to_string());
+    }
+
+    let stack = stack_size.clamp(1, 9999);
+    let mut batches: Vec<(String, Vec<HallItem>)> = Vec::new();
+    let mut category_labels: Vec<String> = Vec::new();
+    let mut vanilla_items_placed = 0usize;
+    let mut modded_items_placed = 0usize;
+
+    // 1. Collect vanilla items in chunks of 40
+    if include_vanilla {
+        let v_items = catalog::load_vanilla_items(Some(wld_path));
+        vanilla_items_placed = v_items.len();
+        category_labels.push(format!("Terraria Vanilla ({vanilla_items_placed} items)"));
+        for chunk in v_items.chunks(40) {
+            let first = chunk.first().and_then(|c| c.item_id).unwrap_or(1);
+            let last = chunk.last().and_then(|c| c.item_id).unwrap_or(first);
+            let label = format!("Vanilla {first:04}-{last:04}");
+            let items: Vec<HallItem> = chunk
+                .iter()
+                .filter_map(|c| c.item_id.map(HallItem::Vanilla))
+                .collect();
+            batches.push((label, items));
+        }
+    }
+
+    // 2. Collect modded items grouped by category in chunks of 40
+    for mod_name in mods {
+        let m_items = catalog::load_mod_items(mod_name)?;
+        let mut by_cat: std::collections::BTreeMap<String, Vec<catalog::CatalogItem>> =
+            std::collections::BTreeMap::new();
+        for it in m_items {
+            if !include_debug && it.category.eq_ignore_ascii_case("Debug") {
+                continue;
+            }
+            by_cat.entry(it.category.clone()).or_default().push(it);
+        }
+        let mut mod_total = 0usize;
+        for (cat, list) in by_cat {
+            mod_total += list.len();
+            category_labels.push(format!("{mod_name}: {cat} ({})", list.len()));
+            for (ci, chunk) in list.chunks(40).enumerate() {
+                let label = format!("{mod_name}: {cat} #{}", ci + 1);
+                let items: Vec<HallItem> = chunk
+                    .iter()
+                    .map(|it| HallItem::Modded {
+                        mod_name: it.mod_name.clone(),
+                        item_name: it.item_name.clone(),
+                    })
+                    .collect();
+                batches.push((label, items));
+            }
+        }
+        modded_items_placed += mod_total;
+    }
+
+    if batches.is_empty() {
+        return Err("No items selected (set include_vanilla=true and/or pass mods like ['CalamityMod']).".to_string());
+    }
+
+    let chests_created = batches.len();
+    let per_row = chests_per_row.clamp(4, 60);
+    let floors = (chests_created + per_row - 1) / per_row;
+    let floor_h = 6usize; // 1 floor slab + 5 open tiles (2 chest + 3 headroom)
+    let margin_x = 4usize;
+    let inner_w = per_row * 3 - 1; // 2-wide chest + 1-tile gap
+    let hall_w = inner_w + margin_x * 2 + 2; // +2 outer border walls
+    let hall_h = floors * floor_h + 2; // +1 ceiling + 1 bottom floor
+
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("build_all_items_storage ({chests_created} chests)"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+
+    if w.chests.len() + chests_created > 8000 {
+        return Err(format!(
+            "World already has {} chests; adding {chests_created} would exceed the 8000-chest limit.",
+            w.chests.len()
+        ));
+    }
+
+    let hall_x = x.unwrap_or_else(|| (w.meta.spawn_x.max(20) as usize).saturating_sub(hall_w / 2));
+    let hall_y = y.unwrap_or_else(|| (w.meta.spawn_y.max(40) as usize).saturating_sub(hall_h.saturating_sub(floor_h)));
+    let hall_x = hall_x.min(w.meta.width.saturating_sub(hall_w + 1));
+    let hall_y = hall_y.min(w.meta.height.saturating_sub(hall_h + 1));
+
+    let mut touched = HashSet::new();
+
+    // Excavate interior + build border & background walls
+    for dy in 0..hall_h {
+        for dx in 0..hall_w {
+            let tx = hall_x + dx;
+            let ty = hall_y + dy;
+            let is_outer = dx == 0 || dx == hall_w - 1 || dy == 0 || dy == hall_h - 1;
+            let is_floor_slab = dy > 0 && dy % floor_h == 0;
+            if let Some(c) = w.tile_at_mut(tx, ty) {
+                if is_outer || is_floor_slab {
+                    *c = RawTile::solid(floor_tile, wall_id, 0);
+                } else {
+                    let mut air = RawTile::empty();
+                    air.wall_id = wall_id;
+                    *c = air;
+                }
+                touched.insert((tx, ty));
+            }
+        }
+    }
+
+    // Add side stair/platform drop shafts and periodic torches on each floor
+    for f in 0..floors {
+        let floor_slab_y = hall_y + (f + 1) * floor_h;
+        // Openings at left & right interior margins so player can drop/fly between floors
+        if f + 1 < floors {
+            for gap_dx in [2usize, hall_w - 3] {
+                let gx = hall_x + gap_dx;
+                if let Some(c) = w.tile_at_mut(gx, floor_slab_y) {
+                    *c = RawTile::framed(19, 0, 0, wall_id, 0);
+                }
+            }
+        }
+        // Torches along the ceiling of each floor
+        let torch_y = hall_y + f * floor_h + 2;
+        for dx in (margin_x..hall_w - margin_x).step_by(9) {
+            let tx = hall_x + dx;
+            if let Some(c) = w.tile_at_mut(tx, torch_y) {
+                *c = RawTile::framed(4, 0, 0, wall_id, 0);
+            }
+        }
+    }
+
+    // Place all chests and populate vanilla (.wld) + modded (.twld) slots
+    let mut modded_updates: Vec<(i32, i32, Vec<ModdedChestSlot>)> = Vec::new();
+    for (idx, (label, items)) in batches.into_iter().enumerate() {
+        let row = idx / per_row;
+        let col = idx % per_row;
+        let cx = hall_x + 1 + margin_x + col * 3;
+        let cy = hall_y + (row + 1) * floor_h - 2; // sits cleanly on floor_slab_y
+
+        let chest_idx = w.add_chest(cx as i32, cy as i32, label, chest_style)?;
+        let max_items = w.chests[chest_idx].max_items;
+        let mut mod_slots = Vec::new();
+
+        for (slot, it) in items.into_iter().enumerate().take(max_items) {
+            match it {
+                HallItem::Vanilla(id) => {
+                    w.chests[chest_idx].items[slot] = (stack.min(i16::MAX as i32) as i16, id, 0);
+                }
+                HallItem::Modded { mod_name, item_name } => {
+                    mod_slots.push(ModdedChestSlot {
+                        slot: slot as u8,
+                        mod_name,
+                        item_name,
+                        stack,
+                        prefix: 0,
+                    });
+                }
+            }
+        }
+
+        if !mod_slots.is_empty() {
+            modded_updates.push((cx as i32, cy as i32, mod_slots));
+        }
+    }
+
+    let _ = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = twld_opt {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &touched, true, true)
+            .map_err(|e| e.to_string())?;
+        if !modded_updates.is_empty() {
+            let _ = upsert_chest_items(&twld, &modded_updates, &[]).map_err(|e| e.to_string())?;
+        }
+        twld_synced = true;
+    }
+
+    Ok(StorageHallResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        chests_created,
+        vanilla_items_placed,
+        modded_items_placed,
+        floors,
+        hall_x,
+        hall_y,
+        hall_width: hall_w,
+        hall_height: hall_h,
+        categories: category_labels,
+        summary: format!(
+            "Built {hall_w}x{hall_h} storage hall ({floors} floor(s)) at ({hall_x},{hall_y}) with {chests_created} chest(s): {vanilla_items_placed} vanilla + {modded_items_placed} modded item(s) at stack {stack}"
         ),
     })
 }

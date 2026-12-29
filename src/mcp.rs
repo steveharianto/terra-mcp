@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 use crate::arena;
 use crate::blueprint;
+use crate::catalog;
 use crate::history;
 use crate::world_query;
 
@@ -260,7 +261,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "edit_chest",
-            "description": "Rename a chest and/or edit vanilla item slots (set stack=0 or item_id=0 to clear a slot).",
+            "description": "Rename a chest and/or edit vanilla (.wld) or modded (.twld) item slots. For modded items supply mod_name + item_name + stack; set stack=0 to clear a slot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -273,11 +274,13 @@ fn tool_definitions() -> Value {
                             "type": "object",
                             "properties": {
                                 "slot": { "type": "integer" },
-                                "item_id": { "type": "integer" },
+                                "item_id": { "type": "integer", "default": 0 },
+                                "mod_name": { "type": "string" },
+                                "item_name": { "type": "string" },
                                 "stack": { "type": "integer" },
                                 "prefix": { "type": "integer", "default": 0 }
                             },
-                            "required": ["slot", "item_id", "stack"]
+                            "required": ["slot", "stack"]
                         },
                         "default": []
                     }
@@ -471,6 +474,93 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "wld_path": { "type": "string" },
                     "snapshot_id": { "type": "integer" }
+                },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "list_item_catalog",
+            "description": "Dynamically list vanilla Terraria item IDs or installed tModLoader mod items (e.g. source='vanilla', 'CalamityMod', or 'mods' to list installed mods). Reads local .tmod localization files at runtime.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "source": { "type": "string", "default": "vanilla", "description": "'vanilla', 'mods', or an installed mod internal name like 'CalamityMod'." },
+                    "category": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "default": 100 },
+                    "offset": { "type": "integer", "default": 0 }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "clear_world",
+            "description": "Clear the entire world (all tiles, optionally walls/liquids/chests) and sync .twld fast. Optionally keeps a clean spawn platform with torches. Creates an undo snapshot first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "clear_walls": { "type": "boolean", "default": true },
+                    "clear_liquids": { "type": "boolean", "default": true },
+                    "clear_chests": { "type": "boolean", "default": true },
+                    "keep_spawn_platform": { "type": "boolean", "default": true }
+                },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "place_chest",
+            "description": "Place a brand-new 2x2 Chest (Tile 21) at (x, y) with optional name, style, and initial vanilla (.wld) or modded (.twld) items. Adds solid support tiles underneath if air.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "name": { "type": "string", "default": "" },
+                    "style": { "type": "integer", "default": 0 },
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "slot": { "type": "integer" },
+                                "item_id": { "type": "integer", "default": 0 },
+                                "mod_name": { "type": "string" },
+                                "item_name": { "type": "string" },
+                                "stack": { "type": "integer" },
+                                "prefix": { "type": "integer", "default": 0 }
+                            },
+                            "required": ["slot", "stack"]
+                        },
+                        "default": []
+                    }
+                },
+                "required": ["wld_path", "x", "y"]
+            }
+        },
+        {
+            "name": "build_all_items_storage",
+            "description": "Build an organized multi-floor storage hall filled with labeled chests containing full stacks of vanilla Terraria and/or installed mod items (e.g. CalamityMod) dynamically extracted from local .tmod files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "include_vanilla": { "type": "boolean", "default": true },
+                    "mods": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "default": ["CalamityMod"]
+                    },
+                    "stack_size": { "type": "integer", "default": 9999 },
+                    "chests_per_row": { "type": "integer", "default": 20 },
+                    "floor_tile": { "type": "integer", "default": 38 },
+                    "wall_id": { "type": "integer", "default": 4 },
+                    "chest_style": { "type": "integer", "default": 0 },
+                    "include_debug": { "type": "boolean", "default": false }
                 },
                 "required": ["wld_path"]
             }
@@ -699,6 +789,55 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
             Path::new(get_str("wld_path")?),
             args.get("snapshot_id").and_then(Value::as_u64).map(|v| v as u32),
         )?).map_err(|e| e.to_string())?,
+        "list_item_catalog" => serde_json::to_value(catalog::list_item_catalog(
+            args.get("wld_path").and_then(Value::as_str).map(Path::new),
+            args.get("source").and_then(Value::as_str).unwrap_or("vanilla"),
+            args.get("category").and_then(Value::as_str),
+            args.get("query").and_then(Value::as_str),
+            args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize,
+            args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize,
+        )?).map_err(|e| e.to_string())?,
+        "clear_world" => serde_json::to_value(arena::clear_world(
+            Path::new(get_str("wld_path")?),
+            args.get("clear_walls").and_then(Value::as_bool).unwrap_or(true),
+            args.get("clear_liquids").and_then(Value::as_bool).unwrap_or(true),
+            args.get("clear_chests").and_then(Value::as_bool).unwrap_or(true),
+            args.get("keep_spawn_platform").and_then(Value::as_bool).unwrap_or(true),
+        )?).map_err(|e| e.to_string())?,
+        "place_chest" => {
+            let items: Vec<arena::ChestSlotEdit> = match args.get("items") {
+                Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("Invalid items: {e}"))?,
+                None => Vec::new(),
+            };
+            serde_json::to_value(arena::place_chest(
+                Path::new(get_str("wld_path")?),
+                get_usize("x")?,
+                get_usize("y")?,
+                args.get("name").and_then(Value::as_str).unwrap_or(""),
+                args.get("style").and_then(Value::as_i64).unwrap_or(0) as i16,
+                &items,
+            )?).map_err(|e| e.to_string())?
+        }
+        "build_all_items_storage" => {
+            let mods: Vec<String> = match args.get("mods") {
+                Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).map(ToString::to_string).collect(),
+                None => vec!["CalamityMod".to_string()],
+                _ => return Err("Invalid 'mods' argument (expected array of strings)".to_string()),
+            };
+            serde_json::to_value(arena::build_all_items_storage(
+                Path::new(get_str("wld_path")?),
+                args.get("x").and_then(Value::as_u64).map(|v| v as usize),
+                args.get("y").and_then(Value::as_u64).map(|v| v as usize),
+                args.get("include_vanilla").and_then(Value::as_bool).unwrap_or(true),
+                &mods,
+                args.get("stack_size").and_then(Value::as_i64).unwrap_or(9999) as i32,
+                args.get("chests_per_row").and_then(Value::as_u64).unwrap_or(20) as usize,
+                args.get("floor_tile").and_then(Value::as_u64).unwrap_or(38) as u16,
+                args.get("wall_id").and_then(Value::as_u64).unwrap_or(4) as u16,
+                args.get("chest_style").and_then(Value::as_i64).unwrap_or(0) as i16,
+                args.get("include_debug").and_then(Value::as_bool).unwrap_or(false),
+            )?).map_err(|e| e.to_string())?
+        }
         other => return Err(format!("Unknown tool: {other}")),
     };
     serde_json::to_string_pretty(&val).map_err(|e| e.to_string())
@@ -732,7 +871,7 @@ pub fn run_stdio_server() -> io::Result<()> {
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "terra-mcp", "version": "0.2.0" }
+                    "serverInfo": { "name": "terra-mcp", "version": "0.3.0" }
                 }
             }),
             "tools/list" => json!({

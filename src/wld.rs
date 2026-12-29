@@ -547,6 +547,81 @@ impl EditableWorld {
         set
     }
 
+    /// Place a `2x2` Chest tile (`Tile 21`) at `(x, y)` and register a new `EditableChest` (40 slots).
+    pub fn add_chest(
+        &mut self,
+        x: i32,
+        y: i32,
+        name: String,
+        style: i16,
+    ) -> Result<usize, String> {
+        if self.chests.len() >= 8000 {
+            return Err("Chest limit reached (8000 max chests per world).".to_string());
+        }
+        if x < 0 || y < 0 || (x as usize) + 1 >= self.meta.width || (y as usize) + 1 >= self.meta.height {
+            return Err(format!("Chest coordinates ({x},{y}) out of world bounds."));
+        }
+        if self.chests.iter().any(|c| c.x == x && c.y == y) {
+            return Err(format!("A chest already exists at ({x},{y})."));
+        }
+        let max_items = if self.meta.version < 294 {
+            self.global_max_items.unwrap_or(40).max(1) as usize
+        } else {
+            40usize
+        };
+        let safe_style = style.max(0);
+        for row in 0..2usize {
+            for col in 0..2usize {
+                let tx = x as usize + col;
+                let ty = y as usize + row;
+                let fx = safe_style * 36 + (col as i16) * 18;
+                let fy = (row as i16) * 18;
+                if let Some(cell) = self.tile_at_mut(tx, ty) {
+                    *cell = RawTile::framed(21, fx, fy, cell.wall_id, cell.wall_color);
+                }
+            }
+        }
+        let idx = self.chests.len();
+        self.chests.push(EditableChest {
+            x,
+            y,
+            name,
+            max_items,
+            items: vec![(0, 0, 0); max_items],
+        });
+        self.chest_positions.push((x, y));
+        Ok(idx)
+    }
+
+    /// Remove any chest whose top-left `(x, y)` lies in `[x0, x1) x [y0, y1)`.
+    #[allow(dead_code)]
+    pub fn remove_chests_in_rect(
+        &mut self,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    ) -> Vec<(i32, i32)> {
+        let mut removed = Vec::new();
+        self.chests.retain(|c| {
+            let inside = c.x >= 0
+                && c.y >= 0
+                && (c.x as usize) >= x0
+                && (c.x as usize) < x1
+                && (c.y as usize) >= y0
+                && (c.y as usize) < y1;
+            if inside {
+                removed.push((c.x, c.y));
+            }
+            !inside
+        });
+        if !removed.is_empty() {
+            let rm_set: HashSet<(i32, i32)> = removed.iter().copied().collect();
+            self.chest_positions.retain(|p| !rm_set.contains(p));
+        }
+        removed
+    }
+
     pub fn is_frame_important(&self, tile_id: u16) -> bool {
         self.frame_important.get(tile_id as usize).copied().unwrap_or(false)
     }
