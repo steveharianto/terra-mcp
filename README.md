@@ -20,7 +20,7 @@
 
 ---
 
-## Tools (61)
+## Tools (67)
 
 ### Inspection, Catalog & History
 | Tool | Description |
@@ -113,6 +113,9 @@
 | `live_status` | Check if the in-game `TerraMcpBridge` tModLoader mod is running. |
 | `live_player_stats` / `live_inventory` | Read active player stats, buffs, biomes, inventory, and banks live from tModLoader. |
 | `live_inspect_region` / `live_undo` | Inspect live world tiles and undo the latest in-memory bridge tile snapshot. |
+| `live_clear_rect` / `live_place_tile` | Excavate or place vanilla/modded (`ModName:TileName`) tiles, walls, and liquids live with chest/TE protection & undo. |
+| `live_build_arena` / `live_skybridge` | Build a full boss arena or Asphalt/Platform/modded skybridge relative to the player live in-game. |
+| `live_hellevator` / `live_npc_houses` | Dig a lined hellevator beside the player or build valid NPC houses live in-game. |
 
 ---
 

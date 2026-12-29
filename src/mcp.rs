@@ -619,6 +619,122 @@ fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "required": [] }
         },
         {
+            "name": "live_clear_rect",
+            "description": "Live in-game excavation via TerraMcpBridge (singleplayer/host). Defaults to centered above the player's feet, protects chests and tile entities, and saves an undo snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Tile X, or X offset from player feet when relative_to_player is true." },
+                    "y": { "type": "integer", "description": "Tile Y, or Y offset from player feet when relative_to_player is true." },
+                    "width": { "type": "integer", "default": 40 },
+                    "height": { "type": "integer", "default": 25 },
+                    "relative_to_player": { "type": "boolean" },
+                    "clear_walls": { "type": "boolean", "default": false },
+                    "clear_liquids": { "type": "boolean", "default": true },
+                    "protect_chests": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_place_tile",
+            "description": "Live in-game tile/wall/liquid placement via TerraMcpBridge. Supports vanilla names/IDs (e.g. 'GrayBrick', '19') and modded names ('ModName:TileName', e.g. 'CalamityMod:SmoothNavystone'). Saves an undo snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Tile X, or X offset from player feet when relative_to_player is true." },
+                    "y": { "type": "integer", "description": "Tile Y, or Y offset from player feet when relative_to_player is true." },
+                    "width": { "type": "integer", "default": 1 },
+                    "height": { "type": "integer", "default": 1 },
+                    "relative_to_player": { "type": "boolean" },
+                    "tile": { "type": "string", "description": "Vanilla tile name/ID or 'ModName:TileName'." },
+                    "wall": { "type": "string", "description": "Vanilla wall name/ID or 'ModName:WallName'." },
+                    "liquid": { "type": "string", "description": "water, lava, honey, shimmer, or none." },
+                    "clear_tile": { "type": "boolean", "default": false },
+                    "clear_wall": { "type": "boolean", "default": false },
+                    "protect_chests": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_build_arena",
+            "description": "Live in-game boss arena builder via TerraMcpBridge. Clears space (default centered above player's feet), adds optional vanilla/modded border, spaced platforms, Campfires, Bast Statues, Heart Lanterns, Stars in a Bottle, torches, and Sunflowers. Saves an undo snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Center X (or offset from player feet)." },
+                    "y": { "type": "integer", "description": "Bottom Y (or offset from player feet)." },
+                    "width": { "type": "integer", "default": 140 },
+                    "height": { "type": "integer", "default": 70 },
+                    "relative_to_player": { "type": "boolean" },
+                    "platform_spacing": { "type": "integer", "default": 14 },
+                    "platform_style": { "type": "integer", "default": 0 },
+                    "border_tile": { "type": "string", "description": "Optional vanilla or modded tile name/ID for a 1-tile arena border." },
+                    "clear_walls": { "type": "boolean", "default": false },
+                    "clear_liquids": { "type": "boolean", "default": true },
+                    "add_buffs": { "type": "boolean", "default": true },
+                    "protect_chests": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_skybridge",
+            "description": "Live in-game skybridge builder via TerraMcpBridge. Builds an Asphalt, Platform, or custom/modded tile bridge under the player's feet with cleared headroom and optional torches/campfires. Saves an undo snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Anchor X (or offset from player feet)." },
+                    "y": { "type": "integer", "description": "Bridge Y (or offset from player feet)." },
+                    "length": { "type": "integer", "default": 400 },
+                    "direction": { "type": "string", "default": "center", "description": "center, right, or left." },
+                    "relative_to_player": { "type": "boolean" },
+                    "material": { "type": "string", "default": "Asphalt", "description": "Asphalt, platform, or any vanilla/modded tile name/ID." },
+                    "clear_headroom": { "type": "integer", "default": 10 },
+                    "add_buffs": { "type": "boolean", "default": true },
+                    "protect_chests": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_hellevator",
+            "description": "Live in-game hellevator digger via TerraMcpBridge. Defaults to 4 tiles beside the player down to the Underworld with brick lining, torches, and optional rope. Saves an undo snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Left edge X (or offset from player feet, defaults to +4)." },
+                    "start_y": { "type": "integer" },
+                    "end_y": { "type": "integer" },
+                    "shaft_width": { "type": "integer", "default": 4 },
+                    "relative_to_player": { "type": "boolean" },
+                    "lining_tile": { "type": "string", "default": "GrayBrick", "description": "Tile name/ID for side walls (empty string for none)." },
+                    "add_torches": { "type": "boolean", "default": true },
+                    "add_rope": { "type": "boolean", "default": false },
+                    "protect_chests": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_npc_houses",
+            "description": "Live in-game NPC housing builder via TerraMcpBridge. Builds adjacent valid Terraria NPC houses (9x8 exterior each) with doors, work benches, chairs, and torches. Saves an undo snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Left X (or offset from player feet, defaults to +6)." },
+                    "y": { "type": "integer", "description": "Floor Y (or offset from player feet, defaults to 0)." },
+                    "count": { "type": "integer", "default": 4 },
+                    "relative_to_player": { "type": "boolean" },
+                    "wall_tile": { "type": "string", "default": "WoodBlock" },
+                    "bg_wall": { "type": "string", "default": "Wood" },
+                    "protect_chests": { "type": "boolean", "default": true }
+                },
+                "required": []
+            }
+        },
+        {
             "name": "find_tiles",
             "description": "Search a world region by vanilla tile ID, wall ID, liquid type, wire color, or paint.",
             "inputSchema": {
@@ -1231,6 +1347,12 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
             args.get("relative_to_player").and_then(Value::as_bool),
         )?,
         "live_undo" => bridge::live_undo()?,
+        "live_clear_rect" => bridge::live_clear_rect(args)?,
+        "live_place_tile" => bridge::live_place_tile(args)?,
+        "live_build_arena" => bridge::live_build_arena(args)?,
+        "live_skybridge" => bridge::live_skybridge(args)?,
+        "live_hellevator" => bridge::live_hellevator(args)?,
+        "live_npc_houses" => bridge::live_npc_houses(args)?,
         "find_tiles" => serde_json::to_value(world_dyn::find_tiles(
             Path::new(get_str("wld_path")?),
             args.get("x").and_then(Value::as_u64).unwrap_or(0) as usize,

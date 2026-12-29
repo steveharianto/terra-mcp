@@ -99,7 +99,7 @@ fn request_with_config(
             cfg.url
         )
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(16)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
 
     let body_bytes = match body {
@@ -248,4 +248,98 @@ pub fn live_inspect_region(
 
 pub fn live_undo() -> Result<Value, String> {
     request_json("POST", "/world/undo", Some(&json!({})))
+}
+
+fn copy_key(args: &Value, payload: &mut serde_json::Map<String, Value>, src: &str, dst: &str) {
+    if let Some(v) = args.get(src) {
+        if !v.is_null() {
+            payload.insert(dst.to_string(), v.clone());
+        }
+    }
+}
+
+pub fn live_clear_rect(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "width", "width");
+    copy_key(args, &mut p, "height", "height");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "clear_walls", "clearWalls");
+    copy_key(args, &mut p, "clear_liquids", "clearLiquids");
+    copy_key(args, &mut p, "protect_chests", "protectChests");
+    request_json("POST", "/world/clear", Some(&Value::Object(p)))
+}
+
+pub fn live_place_tile(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "width", "width");
+    copy_key(args, &mut p, "height", "height");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "tile", "tile");
+    copy_key(args, &mut p, "wall", "wall");
+    copy_key(args, &mut p, "liquid", "liquid");
+    copy_key(args, &mut p, "clear_tile", "clearTile");
+    copy_key(args, &mut p, "clear_wall", "clearWall");
+    copy_key(args, &mut p, "protect_chests", "protectChests");
+    request_json("POST", "/world/place-tile", Some(&Value::Object(p)))
+}
+
+pub fn live_build_arena(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "width", "width");
+    copy_key(args, &mut p, "height", "height");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "platform_spacing", "platformSpacing");
+    copy_key(args, &mut p, "platform_style", "platformStyle");
+    copy_key(args, &mut p, "border_tile", "borderTile");
+    copy_key(args, &mut p, "clear_walls", "clearWalls");
+    copy_key(args, &mut p, "clear_liquids", "clearLiquids");
+    copy_key(args, &mut p, "add_buffs", "addBuffs");
+    copy_key(args, &mut p, "protect_chests", "protectChests");
+    request_json("POST", "/world/build-arena", Some(&Value::Object(p)))
+}
+
+pub fn live_skybridge(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "length", "length");
+    copy_key(args, &mut p, "direction", "direction");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "material", "material");
+    copy_key(args, &mut p, "clear_headroom", "clearHeadroom");
+    copy_key(args, &mut p, "add_buffs", "addBuffs");
+    copy_key(args, &mut p, "protect_chests", "protectChests");
+    request_json("POST", "/world/build-skybridge", Some(&Value::Object(p)))
+}
+
+pub fn live_hellevator(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "start_y", "startY");
+    copy_key(args, &mut p, "end_y", "endY");
+    copy_key(args, &mut p, "shaft_width", "shaftWidth");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "lining_tile", "liningTile");
+    copy_key(args, &mut p, "add_torches", "addTorches");
+    copy_key(args, &mut p, "add_rope", "addRope");
+    copy_key(args, &mut p, "protect_chests", "protectChests");
+    request_json("POST", "/world/dig-hellevator", Some(&Value::Object(p)))
+}
+
+pub fn live_npc_houses(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "count", "count");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "wall_tile", "wallTile");
+    copy_key(args, &mut p, "bg_wall", "bgWall");
+    copy_key(args, &mut p, "protect_chests", "protectChests");
+    request_json("POST", "/world/build-npc-houses", Some(&Value::Object(p)))
 }
