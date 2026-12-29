@@ -217,6 +217,7 @@ pub fn sync_cleared_tiles(
 
     let mut tiles_zeroed = 0usize;
     let mut walls_zeroed = 0usize;
+    let mut tes_removed = 0usize;
 
     if let Some(root_fields) = root.as_compound_mut() {
         if let Some((_, tiles_tag)) = root_fields.iter_mut().find(|(k, _)| k == "tiles") {
@@ -298,9 +299,27 @@ pub fn sync_cleared_tiles(
                 }
             }
         }
+
+        // Prune any tileEntities whose anchor (X, Y) was cleared.
+        if let Some((_, NbtTag::List(_, tes))) =
+            root_fields.iter_mut().find(|(k, _)| k == "tileEntities")
+        {
+            let before = tes.len();
+            tes.retain(|te| {
+                let tx = te.get("X").or_else(|| te.get("x")).and_then(NbtTag::as_i32);
+                let ty = te.get("Y").or_else(|| te.get("y")).and_then(NbtTag::as_i32);
+                match (tx, ty) {
+                    (Some(x), Some(y)) if x >= 0 && y >= 0 => {
+                        !cleared.contains(&(x as usize, y as usize))
+                    }
+                    _ => true,
+                }
+            });
+            tes_removed = before.saturating_sub(tes.len());
+        }
     }
 
-    if tiles_zeroed == 0 && walls_zeroed == 0 {
+    if tiles_zeroed == 0 && walls_zeroed == 0 && tes_removed == 0 {
         return Ok((0, 0));
     }
 
@@ -1023,8 +1042,9 @@ pub fn clear_twld_chests(
     Ok(removed)
 }
 
-/// Fast full-world reset of `.twld` `tileData` (and optionally `wallData` and `chests`).
-/// Preserves `0header`, `modData`, `tileMap`/`wallMap`, `npcs`, and `tileEntities`.
+/// Fast full-world reset of `.twld` `tileData` (and optionally `wallData` and `chests`),
+/// plus clearing orphaned `tileEntities` so tModLoader does not crash on load.
+/// Preserves `0header`, `modData`, `tileMap`/`wallMap`, and `npcs`.
 pub fn clear_all_twld_tiles(
     twld_path: &Path,
     width: usize,
@@ -1058,6 +1078,11 @@ pub fn clear_all_twld_tiles(
             {
                 chests.clear();
             }
+        }
+        if let Some((_, NbtTag::List(_, tes))) =
+            root_fields.iter_mut().find(|(k, _)| k == "tileEntities")
+        {
+            tes.clear();
         }
     }
 
