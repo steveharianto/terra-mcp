@@ -4,6 +4,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const LIQUID_NONE: u8 = 0;
@@ -26,9 +27,21 @@ pub enum WldError {
     MissingSections(usize),
     #[error("Tile section mismatch: read cursor {actual}, expected {expected}")]
     TileSectionMismatch { actual: u64, expected: u64 },
+    #[error("Chest section mismatch: read cursor {actual}, expected {expected}")]
+    ChestSectionMismatch { actual: u64, expected: u64 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EditableChest {
+    pub x: i32,
+    pub y: i32,
+    pub name: String,
+    pub max_items: usize,
+    /// Per-slot `(stack, item_id, prefix)`. Empty slot has `stack == 0`.
+    pub items: Vec<(i16, i32, u8)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawTile {
     pub active: bool,
     pub tile_id: u16,
@@ -98,6 +111,68 @@ impl RawTile {
             b4: 0,
         }
     }
+
+    pub fn set_wire(&mut self, color: &str, enabled: bool) -> Result<(), String> {
+        match color.to_ascii_lowercase().as_str() {
+            "red" => {
+                if enabled { self.b2_extra |= 0x02; } else { self.b2_extra &= !0x02; }
+            }
+            "blue" => {
+                if enabled { self.b2_extra |= 0x04; } else { self.b2_extra &= !0x04; }
+            }
+            "green" => {
+                if enabled { self.b2_extra |= 0x08; } else { self.b2_extra &= !0x08; }
+            }
+            "yellow" => {
+                if enabled { self.b3_extra |= 0x20; } else { self.b3_extra &= !0x20; }
+            }
+            other => return Err(format!("Unknown wire color '{other}' (expected red, blue, green, yellow)")),
+        }
+        Ok(())
+    }
+
+    pub fn set_actuator(&mut self, has_actuator: bool, inactive: bool) {
+        if has_actuator {
+            self.b3_extra |= 0x02;
+        } else {
+            self.b3_extra &= !0x02;
+        }
+        if inactive {
+            self.b3_extra |= 0x04;
+        } else {
+            self.b3_extra &= !0x04;
+        }
+    }
+
+    /// `shape`: 0=normal, 1=half, 2=down-right, 3=down-left, 4=up-right, 5=up-left
+    pub fn set_shape(&mut self, shape: u8) -> Result<(), String> {
+        if shape > 5 {
+            return Err(format!("Invalid tile shape {shape} (expected 0..=5)"));
+        }
+        self.b2_extra = (self.b2_extra & !0x70) | ((shape << 4) & 0x70);
+        Ok(())
+    }
+
+    pub fn set_coating(
+        &mut self,
+        echo_block: Option<bool>,
+        echo_wall: Option<bool>,
+        illuminant_block: Option<bool>,
+        illuminant_wall: Option<bool>,
+    ) {
+        if let Some(v) = echo_block {
+            if v { self.b4 |= 0x02; } else { self.b4 &= !0x02; }
+        }
+        if let Some(v) = echo_wall {
+            if v { self.b4 |= 0x04; } else { self.b4 &= !0x04; }
+        }
+        if let Some(v) = illuminant_block {
+            if v { self.b4 |= 0x08; } else { self.b4 &= !0x08; }
+        }
+        if let Some(v) = illuminant_wall {
+            if v { self.b4 |= 0x10; } else { self.b4 &= !0x10; }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,9 +200,12 @@ pub struct EditableWorld {
     frame_important: Vec<bool>,
     importance_raw: Vec<u8>,
     section_0_raw: Vec<u8>,
+    boss_flags_offset: usize,
     /// Row-major `y * width + x`
     pub tiles: Vec<RawTile>,
-    sections_2_plus_raw: Vec<u8>,
+    global_max_items: Option<i16>,
+    pub chests: Vec<EditableChest>,
+    sections_3_plus_raw: Vec<u8>,
     pub chest_positions: Vec<(i32, i32)>,
 }
 
@@ -218,9 +296,13 @@ impl EditableWorld {
 
         let s0 = section_offsets[0] as usize;
         let s1 = section_offsets[1] as usize;
-        let s2 = section_offsets[2] as usize;
+        let s3 = if section_offsets.len() >= 4 {
+            section_offsets[3] as usize
+        } else {
+            data.len()
+        };
         let section_0_raw = data[s0..s1].to_vec();
-        let sections_2_plus_raw = data[s2..].to_vec();
+        let sections_3_plus_raw = data[s3..].to_vec();
 
         // Parse Section 0 metadata (supports v279 & v329)
         cur.seek(SeekFrom::Start(section_offsets[0] as u64))?;
@@ -278,6 +360,7 @@ impl EditableWorld {
         let dungeon_x = cur.read_i32::<LittleEndian>()?;
         let dungeon_y = cur.read_i32::<LittleEndian>()?;
         let is_crimson = read_bool(&mut cur)?;
+        let boss_flags_offset = (cur.position() - section_offsets[0] as u64) as usize;
 
         // Parse Section 1 Tiles (column-major on disk -> row-major in memory)
         cur.seek(SeekFrom::Start(section_offsets[1] as u64))?;
@@ -369,31 +452,53 @@ impl EditableWorld {
             });
         }
 
-        // Parse chest coordinates (supports both v < 294 and v >= 294)
+        // Parse Section 2 chests losslessly (supports both v < 294 and v >= 294)
         cur.seek(SeekFrom::Start(section_offsets[2] as u64))?;
         let chest_count = cur.read_i16::<LittleEndian>()? as usize;
         let global_max_items = if version < 294 {
-            Some(cur.read_i16::<LittleEndian>()? as usize)
+            Some(cur.read_i16::<LittleEndian>()?)
         } else {
             None
         };
+        let mut chests = Vec::with_capacity(chest_count);
         let mut chest_positions = Vec::with_capacity(chest_count);
         for _ in 0..chest_count {
             let cx = cur.read_i32::<LittleEndian>()?;
             let cy = cur.read_i32::<LittleEndian>()?;
-            let _cname = read_7bit_string(&mut cur)?;
+            let cname = read_7bit_string(&mut cur)?;
             let max_items = match global_max_items {
-                Some(m) => m,
-                None => cur.read_i32::<LittleEndian>()? as usize,
+                Some(m) => m.max(0) as usize,
+                None => cur.read_i32::<LittleEndian>()?.max(0) as usize,
             };
+            let mut items = Vec::with_capacity(max_items);
             for _ in 0..max_items {
                 let stack = cur.read_i16::<LittleEndian>()?;
                 if stack > 0 {
-                    let _ = cur.read_i32::<LittleEndian>()?;
-                    let _ = cur.read_u8()?;
+                    let item_id = cur.read_i32::<LittleEndian>()?;
+                    let prefix = cur.read_u8()?;
+                    items.push((stack, item_id, prefix));
+                } else {
+                    items.push((0, 0, 0));
                 }
             }
             chest_positions.push((cx, cy));
+            chests.push(EditableChest {
+                x: cx,
+                y: cy,
+                name: cname,
+                max_items,
+                items,
+            });
+        }
+
+        if section_offsets.len() >= 4 {
+            let actual_c = cur.position();
+            if actual_c != section_offsets[3] as u64 {
+                return Err(WldError::ChestSectionMismatch {
+                    actual: actual_c,
+                    expected: section_offsets[3] as u64,
+                });
+            }
         }
 
         Ok(Self {
@@ -418,8 +523,11 @@ impl EditableWorld {
             frame_important,
             importance_raw,
             section_0_raw,
+            boss_flags_offset,
             tiles,
-            sections_2_plus_raw,
+            global_max_items,
+            chests,
+            sections_3_plus_raw,
             chest_positions,
         })
     }
@@ -450,10 +558,105 @@ impl EditableWorld {
         let rest_start = cur.position() as usize;
         let mut new_s0 = Vec::with_capacity(self.section_0_raw.len() + new_name.len());
         write_7bit_string(&mut new_s0, new_name)?;
+        let new_prefix_len = new_s0.len();
         new_s0.extend_from_slice(&self.section_0_raw[rest_start..]);
+        let delta = new_prefix_len as isize - rest_start as isize;
+        self.boss_flags_offset = (self.boss_flags_offset as isize + delta) as usize;
         self.section_0_raw = new_s0;
         self.meta.name = new_name.to_string();
         Ok(())
+    }
+
+    fn boss_flag_rel_offset(&self, name: &str) -> Result<usize, String> {
+        let slime_shift = if self.meta.version >= 118 { 1usize } else { 0usize };
+        let rel = match name.to_ascii_lowercase().as_str() {
+            "eye_of_cthulhu" | "eoc" => 0,
+            "evil_boss" | "eow" | "boc" => 1,
+            "skeletron" => 2,
+            "queen_bee" => 3,
+            "destroyer" | "mech_1" => 4,
+            "twins" | "mech_2" => 5,
+            "skeletron_prime" | "mech_3" => 6,
+            "plantera" => 8,
+            "golem" => 9,
+            "king_slime" if self.meta.version >= 118 => 10,
+            "hardmode" | "wall_of_flesh" | "wof" => 24 + slime_shift,
+            other => {
+                return Err(format!(
+                    "Unknown vanilla boss flag '{other}' (expected eye_of_cthulhu, evil_boss, skeletron, queen_bee, destroyer, twins, skeletron_prime, plantera, golem, king_slime, hardmode)"
+                ))
+            }
+        };
+        Ok(rel)
+    }
+
+    pub fn get_vanilla_boss_flags(&self) -> Vec<(String, bool)> {
+        let b = self.boss_flags_offset;
+        let read = |rel: usize| self.section_0_raw.get(b + rel).copied().unwrap_or(0) != 0;
+        let slime_shift = if self.meta.version >= 118 { 1usize } else { 0usize };
+        let mut flags = vec![
+            ("eye_of_cthulhu".to_string(), read(0)),
+            ("evil_boss".to_string(), read(1)),
+            ("skeletron".to_string(), read(2)),
+            ("queen_bee".to_string(), read(3)),
+            ("destroyer".to_string(), read(4)),
+            ("twins".to_string(), read(5)),
+            ("skeletron_prime".to_string(), read(6)),
+            ("plantera".to_string(), read(8)),
+            ("golem".to_string(), read(9)),
+        ];
+        if self.meta.version >= 118 {
+            flags.push(("king_slime".to_string(), read(10)));
+        }
+        flags.push(("hardmode".to_string(), read(24 + slime_shift)));
+        flags
+    }
+
+    pub fn set_vanilla_boss_flag(&mut self, name: &str, value: bool) -> Result<(), String> {
+        let rel = self.boss_flag_rel_offset(name)?;
+        let idx = self.boss_flags_offset + rel;
+        if idx >= self.section_0_raw.len() {
+            return Err("Boss flag offset out of bounds in section 0".to_string());
+        }
+        self.section_0_raw[idx] = u8::from(value);
+        // Keep downed_mech_boss_any (+7) in sync when toggling any mech boss
+        if matches!(rel, 4 | 5 | 6) {
+            let b = self.boss_flags_offset;
+            let any = self.section_0_raw.get(b + 4).copied().unwrap_or(0) != 0
+                || self.section_0_raw.get(b + 5).copied().unwrap_or(0) != 0
+                || self.section_0_raw.get(b + 6).copied().unwrap_or(0) != 0;
+            if b + 7 < self.section_0_raw.len() {
+                self.section_0_raw[b + 7] = u8::from(any);
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_chests(&self) -> Result<Vec<u8>, WldError> {
+        let mut out = Vec::new();
+        out.write_i16::<LittleEndian>(self.chests.len() as i16)?;
+        if self.meta.version < 294 {
+            out.write_i16::<LittleEndian>(self.global_max_items.unwrap_or(40))?;
+        }
+        for chest in &self.chests {
+            out.write_i32::<LittleEndian>(chest.x)?;
+            out.write_i32::<LittleEndian>(chest.y)?;
+            write_7bit_string(&mut out, &chest.name)?;
+            if self.meta.version >= 294 {
+                out.write_i32::<LittleEndian>(chest.max_items as i32)?;
+            }
+            for i in 0..chest.max_items {
+                let (stack, item_id, prefix) = chest.items.get(i).copied().unwrap_or((0, 0, 0));
+                if stack > 0 {
+                    out.write_i16::<LittleEndian>(stack)?;
+                    out.write_i32::<LittleEndian>(item_id)?;
+                    out.write_u8(prefix)?;
+                } else {
+                    out.write_i16::<LittleEndian>(0)?;
+                }
+            }
+        }
+        Ok(out)
     }
 
     #[inline]
@@ -603,22 +806,33 @@ impl EditableWorld {
         };
 
         let sec1 = self.encode_tiles()?;
+        let sec2 = self.encode_chests()?;
         let old_s0_len = (self.section_offsets[1] - self.section_offsets[0]) as i64;
         let old_s1_len = (self.section_offsets[2] - self.section_offsets[1]) as i64;
+        let old_s2_len = if self.section_offsets.len() >= 4 {
+            (self.section_offsets[3] - self.section_offsets[2]) as i64
+        } else {
+            sec2.len() as i64
+        };
         let sec0_delta = self.section_0_raw.len() as i64 - old_s0_len;
         let sec1_delta = sec1.len() as i64 - old_s1_len;
+        let sec2_delta = sec2.len() as i64 - old_s2_len;
 
         let mut new_offsets = self.section_offsets.clone();
         new_offsets[1] = (new_offsets[1] as i64 + sec0_delta) as i32;
-        for off in &mut new_offsets[2..] {
-            *off = (*off as i64 + sec0_delta + sec1_delta) as i32;
+        new_offsets[2] = (new_offsets[2] as i64 + sec0_delta + sec1_delta) as i32;
+        if new_offsets.len() >= 4 {
+            for off in &mut new_offsets[3..] {
+                *off = (*off as i64 + sec0_delta + sec1_delta + sec2_delta) as i32;
+            }
         }
 
         let mut buf = Vec::with_capacity(
             new_offsets[0] as usize
                 + self.section_0_raw.len()
                 + sec1.len()
-                + self.sections_2_plus_raw.len(),
+                + sec2.len()
+                + self.sections_3_plus_raw.len(),
         );
         buf.write_i32::<LittleEndian>(self.meta.version)?;
         buf.write_all(b"relogic")?;
@@ -633,7 +847,8 @@ impl EditableWorld {
         buf.write_all(&self.importance_raw)?;
         buf.write_all(&self.section_0_raw)?;
         buf.write_all(&sec1)?;
-        buf.write_all(&self.sections_2_plus_raw)?;
+        buf.write_all(&sec2)?;
+        buf.write_all(&self.sections_3_plus_raw)?;
 
         // Atomic-ish write via temp sibling then rename
         let tmp = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));

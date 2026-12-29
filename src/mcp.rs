@@ -4,6 +4,8 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::arena;
+use crate::blueprint;
+use crate::history;
 use crate::world_query;
 
 fn tool_definitions() -> Value {
@@ -194,6 +196,284 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["wld_path", "x", "y"]
             }
+        },
+        {
+            "name": "list_modded_palette",
+            "description": "List all modded tiles and modded walls registered in a world's .twld file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "wld_path": { "type": "string" } },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "place_modded_tiles",
+            "description": "Place a rectangle of modded tiles into .twld (registering/reusing its TileEntry) and clear overlapping vanilla tiles in .wld.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "mod_name": { "type": "string" },
+                    "tile_name": { "type": "string" },
+                    "framed": { "type": "boolean", "default": false },
+                    "frame_x": { "type": "integer", "default": 0 },
+                    "frame_y": { "type": "integer", "default": 0 },
+                    "paint": { "type": "integer", "default": 0 }
+                },
+                "required": ["wld_path", "x", "y", "width", "height", "mod_name", "tile_name"]
+            }
+        },
+        {
+            "name": "place_modded_walls",
+            "description": "Place a rectangle of modded walls into .twld (registering/reusing its WallEntry) and clear overlapping vanilla walls in .wld.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "mod_name": { "type": "string" },
+                    "wall_name": { "type": "string" },
+                    "paint": { "type": "integer", "default": 0 }
+                },
+                "required": ["wld_path", "x", "y", "width", "height", "mod_name", "wall_name"]
+            }
+        },
+        {
+            "name": "list_chests",
+            "description": "List chests with coordinates, names, and non-empty vanilla item slots. Supports optional name/coord substring query.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "default": 50 }
+                },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "edit_chest",
+            "description": "Rename a chest and/or edit vanilla item slots (set stack=0 or item_id=0 to clear a slot).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "chest_index": { "type": "integer" },
+                    "rename": { "type": "string" },
+                    "set_slots": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "slot": { "type": "integer" },
+                                "item_id": { "type": "integer" },
+                                "stack": { "type": "integer" },
+                                "prefix": { "type": "integer", "default": 0 }
+                            },
+                            "required": ["slot", "item_id", "stack"]
+                        },
+                        "default": []
+                    }
+                },
+                "required": ["wld_path", "chest_index"]
+            }
+        },
+        {
+            "name": "get_boss_flags",
+            "description": "Read vanilla boss progression flags (from .wld header) and Calamity DownedBossSystem flags (from .twld).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "wld_path": { "type": "string" } },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "set_boss_flag",
+            "description": "Set or clear a vanilla boss flag (eye_of_cthulhu, evil_boss, skeletron, queen_bee, destroyer, twins, skeletron_prime, plantera, golem, king_slime, hardmode) or a Calamity DownedBossSystem flag string.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "boss": { "type": "string" },
+                    "downed": { "type": "boolean" }
+                },
+                "required": ["wld_path", "boss", "downed"]
+            }
+        },
+        {
+            "name": "place_wire_line",
+            "description": "Place a line of wires (red, blue, green, yellow) between two coordinates with optional actuators.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x1": { "type": "integer" },
+                    "y1": { "type": "integer" },
+                    "x2": { "type": "integer" },
+                    "y2": { "type": "integer" },
+                    "color": { "type": "string", "default": "red" },
+                    "add_actuators": { "type": "boolean", "default": false },
+                    "set_inactive": { "type": "boolean", "default": false }
+                },
+                "required": ["wld_path", "x1", "y1", "x2", "y2"]
+            }
+        },
+        {
+            "name": "place_teleporter_pair",
+            "description": "Place two linked Teleporters (Tile 235) with Switches (Tile 136) connected by an orthogonal wire line.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x1": { "type": "integer" },
+                    "y1": { "type": "integer" },
+                    "x2": { "type": "integer" },
+                    "y2": { "type": "integer" },
+                    "wire_color": { "type": "string", "default": "red" }
+                },
+                "required": ["wld_path", "x1", "y1", "x2", "y2"]
+            }
+        },
+        {
+            "name": "set_tile_shape",
+            "description": "Set slope/half-block shape on active tiles in a rectangle (0=normal, 1=half, 2=down-right, 3=down-left, 4=up-right, 5=up-left).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "shape": { "type": "integer" }
+                },
+                "required": ["wld_path", "x", "y", "width", "height", "shape"]
+            }
+        },
+        {
+            "name": "paint_region",
+            "description": "Apply tile paint, wall paint, echo coating, or illuminant coating across a rectangle (Terraria 1.4.4+).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "tile_paint": { "type": "integer" },
+                    "wall_paint": { "type": "integer" },
+                    "echo_block": { "type": "boolean" },
+                    "echo_wall": { "type": "boolean" },
+                    "illuminant_block": { "type": "boolean" },
+                    "illuminant_wall": { "type": "boolean" }
+                },
+                "required": ["wld_path", "x", "y", "width", "height"]
+            }
+        },
+        {
+            "name": "place_honey_pocket",
+            "description": "Place a Bubble Block (Tile 379) enclosure filled with Honey liquid for boss arena regen.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "inner_width": { "type": "integer", "default": 2 },
+                    "inner_height": { "type": "integer", "default": 2 }
+                },
+                "required": ["wld_path", "x", "y"]
+            }
+        },
+        {
+            "name": "place_sunflower",
+            "description": "Place a Sunflower (Tile 27, 2x4) on two Grass blocks (Tile 2) for the Happy! speed buff.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" }
+                },
+                "required": ["wld_path", "x", "y"]
+            }
+        },
+        {
+            "name": "place_minecart_track",
+            "description": "Place a horizontal Minecart Track (Tile 314) line with optional cleared headroom.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "clear_headroom": { "type": "integer", "default": 4 }
+                },
+                "required": ["wld_path", "x", "y", "width"]
+            }
+        },
+        {
+            "name": "export_blueprint",
+            "description": "Export a rectangular tile region (preserving walls, liquids, wires, actuators, slopes, paints, coatings) as JSON.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "name": { "type": "string", "default": "blueprint" },
+                    "out_file": { "type": "string" }
+                },
+                "required": ["wld_path", "x", "y", "width", "height"]
+            }
+        },
+        {
+            "name": "import_blueprint",
+            "description": "Import a blueprint JSON file or inline JSON string at (dst_x, dst_y), with optional horizontal flip and skip_air.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "blueprint": { "type": "string", "description": "File path to a blueprint JSON or inline JSON string." },
+                    "dst_x": { "type": "integer" },
+                    "dst_y": { "type": "integer" },
+                    "flip_x": { "type": "boolean", "default": false },
+                    "skip_air": { "type": "boolean", "default": true }
+                },
+                "required": ["wld_path", "blueprint", "dst_x", "dst_y"]
+            }
+        },
+        {
+            "name": "list_history",
+            "description": "List saved multi-step undo snapshots for a world (max 15).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "wld_path": { "type": "string" } },
+                "required": ["wld_path"]
+            }
+        },
+        {
+            "name": "undo",
+            "description": "Undo the most recent world edit (or jump back to a specific snapshot_id from list_history).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wld_path": { "type": "string" },
+                    "snapshot_id": { "type": "integer" }
+                },
+                "required": ["wld_path"]
+            }
         }
     ])
 }
@@ -286,6 +566,139 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
             get_usize("y")?,
             args.get("count").and_then(Value::as_u64).unwrap_or(4) as usize,
         )?).map_err(|e| e.to_string())?,
+        "list_modded_palette" => serde_json::to_value(arena::list_modded_palette(
+            Path::new(get_str("wld_path")?),
+        )?).map_err(|e| e.to_string())?,
+        "place_modded_tiles" => serde_json::to_value(arena::place_modded_tiles(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            get_str("mod_name")?,
+            get_str("tile_name")?,
+            args.get("framed").and_then(Value::as_bool).unwrap_or(false),
+            args.get("frame_x").and_then(Value::as_i64).unwrap_or(0) as i16,
+            args.get("frame_y").and_then(Value::as_i64).unwrap_or(0) as i16,
+            args.get("paint").and_then(Value::as_u64).unwrap_or(0) as u8,
+        )?).map_err(|e| e.to_string())?,
+        "place_modded_walls" => serde_json::to_value(arena::place_modded_walls(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            get_str("mod_name")?,
+            get_str("wall_name")?,
+            args.get("paint").and_then(Value::as_u64).unwrap_or(0) as u8,
+        )?).map_err(|e| e.to_string())?,
+        "list_chests" => serde_json::to_value(arena::list_chests(
+            Path::new(get_str("wld_path")?),
+            args.get("query").and_then(Value::as_str),
+            args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize,
+        )?).map_err(|e| e.to_string())?,
+        "edit_chest" => {
+            let slots: Vec<arena::ChestSlotEdit> = match args.get("set_slots") {
+                Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("Invalid set_slots: {e}"))?,
+                None => Vec::new(),
+            };
+            serde_json::to_value(arena::edit_chest(
+                Path::new(get_str("wld_path")?),
+                get_usize("chest_index")?,
+                args.get("rename").and_then(Value::as_str),
+                &slots,
+            )?).map_err(|e| e.to_string())?
+        }
+        "get_boss_flags" => serde_json::to_value(arena::get_boss_flags(
+            Path::new(get_str("wld_path")?),
+        )?).map_err(|e| e.to_string())?,
+        "set_boss_flag" => serde_json::to_value(arena::set_boss_flag(
+            Path::new(get_str("wld_path")?),
+            get_str("boss")?,
+            args.get("downed").and_then(Value::as_bool).ok_or_else(|| "Missing boolean arg 'downed'".to_string())?,
+        )?).map_err(|e| e.to_string())?,
+        "place_wire_line" => serde_json::to_value(arena::place_wire_line(
+            Path::new(get_str("wld_path")?),
+            get_usize("x1")?,
+            get_usize("y1")?,
+            get_usize("x2")?,
+            get_usize("y2")?,
+            args.get("color").and_then(Value::as_str).unwrap_or("red"),
+            args.get("add_actuators").and_then(Value::as_bool).unwrap_or(false),
+            args.get("set_inactive").and_then(Value::as_bool).unwrap_or(false),
+        )?).map_err(|e| e.to_string())?,
+        "place_teleporter_pair" => serde_json::to_value(arena::place_teleporter_pair(
+            Path::new(get_str("wld_path")?),
+            get_usize("x1")?,
+            get_usize("y1")?,
+            get_usize("x2")?,
+            get_usize("y2")?,
+            args.get("wire_color").and_then(Value::as_str).unwrap_or("red"),
+        )?).map_err(|e| e.to_string())?,
+        "set_tile_shape" => serde_json::to_value(arena::set_tile_shape(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            get_usize("shape")? as u8,
+        )?).map_err(|e| e.to_string())?,
+        "paint_region" => serde_json::to_value(arena::paint_region(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            args.get("tile_paint").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("wall_paint").and_then(Value::as_u64).map(|v| v as u8),
+            args.get("echo_block").and_then(Value::as_bool),
+            args.get("echo_wall").and_then(Value::as_bool),
+            args.get("illuminant_block").and_then(Value::as_bool),
+            args.get("illuminant_wall").and_then(Value::as_bool),
+        )?).map_err(|e| e.to_string())?,
+        "place_honey_pocket" => serde_json::to_value(arena::place_honey_pocket(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            args.get("inner_width").and_then(Value::as_u64).unwrap_or(2) as usize,
+            args.get("inner_height").and_then(Value::as_u64).unwrap_or(2) as usize,
+        )?).map_err(|e| e.to_string())?,
+        "place_sunflower" => serde_json::to_value(arena::place_sunflower(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+        )?).map_err(|e| e.to_string())?,
+        "place_minecart_track" => serde_json::to_value(arena::place_minecart_track(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            args.get("clear_headroom").and_then(Value::as_u64).unwrap_or(4) as usize,
+        )?).map_err(|e| e.to_string())?,
+        "export_blueprint" => serde_json::to_value(blueprint::export_blueprint(
+            Path::new(get_str("wld_path")?),
+            get_usize("x")?,
+            get_usize("y")?,
+            get_usize("width")?,
+            get_usize("height")?,
+            args.get("name").and_then(Value::as_str).unwrap_or("blueprint"),
+            args.get("out_file").and_then(Value::as_str).map(Path::new),
+        )?).map_err(|e| e.to_string())?,
+        "import_blueprint" => serde_json::to_value(blueprint::import_blueprint(
+            Path::new(get_str("wld_path")?),
+            get_str("blueprint")?,
+            get_usize("dst_x")?,
+            get_usize("dst_y")?,
+            args.get("flip_x").and_then(Value::as_bool).unwrap_or(false),
+            args.get("skip_air").and_then(Value::as_bool).unwrap_or(true),
+        )?).map_err(|e| e.to_string())?,
+        "list_history" => serde_json::to_value(history::list_history(
+            Path::new(get_str("wld_path")?),
+        )).map_err(|e| e.to_string())?,
+        "undo" => serde_json::to_value(history::undo(
+            Path::new(get_str("wld_path")?),
+            args.get("snapshot_id").and_then(Value::as_u64).map(|v| v as u32),
+        )?).map_err(|e| e.to_string())?,
         other => return Err(format!("Unknown tool: {other}")),
     };
     serde_json::to_string_pretty(&val).map_err(|e| e.to_string())
@@ -319,7 +732,7 @@ pub fn run_stdio_server() -> io::Result<()> {
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "terra-mcp", "version": "0.1.0" }
+                    "serverInfo": { "name": "terra-mcp", "version": "0.2.0" }
                 }
             }),
             "tools/list" => json!({

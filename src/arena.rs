@@ -2,10 +2,15 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::twld::sync_cleared_tiles;
-use crate::wld::{EditableWorld, RawTile, LIQUID_NONE};
+use crate::history;
+use crate::twld::{
+    list_modded_palette as twld_list_palette, place_modded_tiles as twld_place_tiles,
+    place_modded_walls as twld_place_walls, read_calamity_boss_flags, set_calamity_boss_flag,
+    sync_cleared_tiles,
+};
+use crate::wld::{EditableWorld, RawTile, LIQUID_HONEY, LIQUID_NONE};
 
 #[derive(Serialize)]
 pub struct WorldFileEntry {
@@ -217,6 +222,7 @@ pub fn clear_rect(
     clear_walls: bool,
     clear_liquids: bool,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("clear_rect {width}x{height} at ({x},{y})"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let x1 = (x + width).min(w.meta.width);
@@ -279,6 +285,7 @@ pub fn place_platforms(
     spacing: usize,
     style: i16,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("place_platforms {rows}x{width} at ({x},{y})"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let mut touched = HashSet::new();
@@ -438,6 +445,7 @@ pub fn place_arena_buffs(
     rows: usize,
     spacing: usize,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("place_arena_buffs {rows} rows at ({x},{y})"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let mut touched = HashSet::new();
@@ -470,6 +478,7 @@ pub fn build_arena(
     place_buffs: bool,
     border_tile: Option<u16>,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("build_arena {width}x{height} at ({x},{y})"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let x0 = x.min(w.meta.width);
@@ -653,6 +662,7 @@ pub fn dig_hellevator(
     shaft_width: usize,
     line_walls: bool,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("dig_hellevator at X={x} Y={y_start}"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let sw = shaft_width.clamp(2, 12);
@@ -732,6 +742,7 @@ pub fn build_skybridge(
     clear_headroom: usize,
     place_buffs: bool,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("build_skybridge width={width} at ({x},{y})"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let x0 = x.min(w.meta.width);
@@ -805,6 +816,7 @@ pub fn build_npc_houses(
     y: usize,
     count: usize,
 ) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("build_npc_houses count={count} at ({x},{y})"))?;
     let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
     let protected = w.protected_chest_cells();
     let house_w = 10usize;
@@ -884,5 +896,789 @@ pub fn build_npc_houses(
         tiles_modified: touched.len(),
         skipped_chests,
         summary: format!("Built {count} NPC house(s) starting at ({x}, {y})"),
+    })
+}
+
+// === v0.2.0: Modded tiles/walls (#2) ===
+
+#[derive(Serialize)]
+pub struct ModdedTileEntry {
+    pub mod_name: String,
+    pub tile_name: String,
+    pub framed: bool,
+}
+
+#[derive(Serialize)]
+pub struct ModdedWallEntry {
+    pub mod_name: String,
+    pub wall_name: String,
+}
+
+#[derive(Serialize)]
+pub struct ModdedPalette {
+    pub tile_count: usize,
+    pub wall_count: usize,
+    pub tiles: Vec<ModdedTileEntry>,
+    pub walls: Vec<ModdedWallEntry>,
+}
+
+pub fn list_modded_palette(wld_path: &Path) -> Result<ModdedPalette, String> {
+    let twld = sibling_twld(wld_path)
+        .ok_or_else(|| "No matching .twld file found for this world.".to_string())?;
+    let (raw_tiles, raw_walls) = twld_list_palette(&twld).map_err(|e| e.to_string())?;
+    let tiles: Vec<ModdedTileEntry> = raw_tiles
+        .into_iter()
+        .map(|(mod_name, tile_name, framed)| ModdedTileEntry { mod_name, tile_name, framed })
+        .collect();
+    let walls: Vec<ModdedWallEntry> = raw_walls
+        .into_iter()
+        .map(|(mod_name, wall_name)| ModdedWallEntry { mod_name, wall_name })
+        .collect();
+    Ok(ModdedPalette {
+        tile_count: tiles.len(),
+        wall_count: walls.len(),
+        tiles,
+        walls,
+    })
+}
+
+pub fn place_modded_tiles(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    mod_name: &str,
+    tile_name: &str,
+    framed: bool,
+    frame_x: i16,
+    frame_y: i16,
+    paint: u8,
+) -> Result<EditResult, String> {
+    let twld = sibling_twld(wld_path)
+        .ok_or_else(|| "No matching .twld file found; cannot place modded tiles.".to_string())?;
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("place_modded_tiles {mod_name}:{tile_name} {width}x{height} at ({x},{y})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let protected = w.protected_chest_cells();
+    let x1 = (x + width).min(w.meta.width);
+    let y1 = (y + height).min(w.meta.height);
+    let mut coords = HashSet::new();
+    let mut skipped_chests = 0usize;
+
+    for yy in y.min(w.meta.height)..y1 {
+        for xx in x.min(w.meta.width)..x1 {
+            if protected.contains(&(xx, yy)) {
+                skipped_chests += 1;
+                continue;
+            }
+            if let Some(c) = w.tile_at_mut(xx, yy) {
+                c.active = false;
+                c.tile_id = 0;
+                c.frame_x = 0;
+                c.frame_y = 0;
+                c.tile_color = 0;
+                coords.insert((xx, yy));
+            }
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let (save_type, placed) = twld_place_tiles(
+        &twld,
+        w.meta.width,
+        w.meta.height,
+        mod_name,
+        tile_name,
+        framed,
+        frame_x,
+        frame_y,
+        paint,
+        &coords,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced: true,
+        backup_created: bak.is_some(),
+        tiles_modified: placed,
+        skipped_chests,
+        summary: format!(
+            "Placed {placed} modded tile(s) of {mod_name}:{tile_name} (saveType={save_type}) at ({x},{y})"
+        ),
+    })
+}
+
+pub fn place_modded_walls(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    mod_name: &str,
+    wall_name: &str,
+    paint: u8,
+) -> Result<EditResult, String> {
+    let twld = sibling_twld(wld_path)
+        .ok_or_else(|| "No matching .twld file found; cannot place modded walls.".to_string())?;
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("place_modded_walls {mod_name}:{wall_name} {width}x{height} at ({x},{y})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let x1 = (x + width).min(w.meta.width);
+    let y1 = (y + height).min(w.meta.height);
+    let mut coords = HashSet::new();
+
+    for yy in y.min(w.meta.height)..y1 {
+        for xx in x.min(w.meta.width)..x1 {
+            if let Some(c) = w.tile_at_mut(xx, yy) {
+                c.wall_id = 0;
+                c.wall_color = 0;
+                coords.insert((xx, yy));
+            }
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let (save_type, placed) = twld_place_walls(
+        &twld,
+        w.meta.width,
+        w.meta.height,
+        mod_name,
+        wall_name,
+        paint,
+        &coords,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced: true,
+        backup_created: bak.is_some(),
+        tiles_modified: placed,
+        skipped_chests: 0,
+        summary: format!(
+            "Placed {placed} modded wall(s) of {mod_name}:{wall_name} (saveType={save_type}) at ({x},{y})"
+        ),
+    })
+}
+
+// === v0.2.0: Chest & Boss flag editing (#3) ===
+
+#[derive(Serialize)]
+pub struct ChestSlotInfo {
+    pub slot: usize,
+    pub item_id: i32,
+    pub stack: i16,
+    pub prefix: u8,
+}
+
+#[derive(Serialize)]
+pub struct ChestSummary {
+    pub index: usize,
+    pub x: i32,
+    pub y: i32,
+    pub name: String,
+    pub max_items: usize,
+    pub non_empty_slots: usize,
+    pub items: Vec<ChestSlotInfo>,
+}
+
+#[derive(Deserialize)]
+pub struct ChestSlotEdit {
+    pub slot: usize,
+    pub item_id: i32,
+    pub stack: i16,
+    #[serde(default)]
+    pub prefix: u8,
+}
+
+pub fn list_chests(
+    wld_path: &Path,
+    query: Option<&str>,
+    limit: usize,
+) -> Result<Vec<ChestSummary>, String> {
+    let w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let q = query.map(|s| s.to_ascii_lowercase());
+    let mut out = Vec::new();
+    for (idx, chest) in w.chests.iter().enumerate() {
+        if let Some(ref needle) = q {
+            let name_hit = chest.name.to_ascii_lowercase().contains(needle);
+            let coord_hit = format!("{},{}", chest.x, chest.y).contains(needle);
+            if !name_hit && !coord_hit {
+                continue;
+            }
+        }
+        let items: Vec<ChestSlotInfo> = chest
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, &(stack, item_id, prefix))| {
+                (stack > 0).then_some(ChestSlotInfo {
+                    slot,
+                    item_id,
+                    stack,
+                    prefix,
+                })
+            })
+            .collect();
+        out.push(ChestSummary {
+            index: idx,
+            x: chest.x,
+            y: chest.y,
+            name: chest.name.clone(),
+            max_items: chest.max_items,
+            non_empty_slots: items.len(),
+            items,
+        });
+        if out.len() >= limit.max(1) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub fn edit_chest(
+    wld_path: &Path,
+    chest_index: usize,
+    rename: Option<&str>,
+    set_slots: &[ChestSlotEdit],
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("edit_chest #{chest_index}"))?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let total_chests = w.chests.len();
+    let chest = w
+        .chests
+        .get_mut(chest_index)
+        .ok_or_else(|| format!("Chest index {chest_index} out of range (total {total_chests})"))?;
+    if let Some(new_name) = rename {
+        chest.name = new_name.to_string();
+    }
+    let mut changed_slots = 0usize;
+    for edit in set_slots {
+        if edit.slot >= chest.max_items {
+            return Err(format!(
+                "Slot {} out of range for chest #{chest_index} (max_items={})",
+                edit.slot, chest.max_items
+            ));
+        }
+        if edit.stack <= 0 || edit.item_id <= 0 {
+            chest.items[edit.slot] = (0, 0, 0);
+        } else {
+            chest.items[edit.slot] = (edit.stack, edit.item_id, edit.prefix);
+        }
+        changed_slots += 1;
+    }
+    let (cx, cy) = (chest.x, chest.y);
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced: false,
+        backup_created: bak.is_some(),
+        tiles_modified: changed_slots,
+        skipped_chests: 0,
+        summary: format!(
+            "Updated chest #{chest_index} at ({cx},{cy}): {changed_slots} slot(s) edited{}",
+            if rename.is_some() { " + renamed" } else { "" }
+        ),
+    })
+}
+
+#[derive(Serialize)]
+pub struct BossFlagsReport {
+    pub vanilla: Vec<(String, bool)>,
+    pub calamity_downed_flags: Vec<String>,
+}
+
+pub fn get_boss_flags(wld_path: &Path) -> Result<BossFlagsReport, String> {
+    let w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let calamity_downed_flags = sibling_twld(wld_path)
+        .map(|t| read_calamity_boss_flags(&t))
+        .unwrap_or_default();
+    Ok(BossFlagsReport {
+        vanilla: w.get_vanilla_boss_flags(),
+        calamity_downed_flags,
+    })
+}
+
+pub fn set_boss_flag(wld_path: &Path, boss: &str, downed: bool) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("set_boss_flag {boss}={downed}"))?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    match w.set_vanilla_boss_flag(boss, downed) {
+        Ok(()) => {
+            let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+            Ok(EditResult {
+                wld_path: wld_path.to_string_lossy().into_owned(),
+                twld_synced: false,
+                backup_created: bak.is_some(),
+                tiles_modified: 1,
+                skipped_chests: 0,
+                summary: format!("Set vanilla boss flag '{boss}' = {downed}"),
+            })
+        }
+        Err(_) => {
+            // Fall back to Calamity DownedBossSystem flag in .twld
+            let twld = sibling_twld(wld_path).ok_or_else(|| {
+                format!("Unknown vanilla boss flag '{boss}' and no .twld file present for Calamity flags.")
+            })?;
+            let changed = set_calamity_boss_flag(&twld, boss, downed).map_err(|e| e.to_string())?;
+            Ok(EditResult {
+                wld_path: wld_path.to_string_lossy().into_owned(),
+                twld_synced: true,
+                backup_created: false,
+                tiles_modified: usize::from(changed),
+                skipped_chests: 0,
+                summary: format!(
+                    "{} Calamity boss flag '{boss}' = {downed}",
+                    if changed { "Updated" } else { "Unchanged" }
+                ),
+            })
+        }
+    }
+}
+
+// === v0.2.0: Wiring, Actuators & Teleporters (#4) ===
+
+fn bresenham(x0: isize, y0: isize, x1: isize, y1: isize) -> Vec<(isize, isize)> {
+    let mut pts = Vec::new();
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    let (mut x, mut y) = (x0, y0);
+    loop {
+        pts.push((x, y));
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+    pts
+}
+
+pub fn place_wire_line(
+    wld_path: &Path,
+    x1: usize,
+    y1: usize,
+    x2: usize,
+    y2: usize,
+    color: &str,
+    add_actuators: bool,
+    set_inactive: bool,
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("place_wire_line {color} ({x1},{y1})->({x2},{y2})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let mut count = 0usize;
+    for (px, py) in bresenham(x1 as isize, y1 as isize, x2 as isize, y2 as isize) {
+        if px < 0 || py < 0 {
+            continue;
+        }
+        if let Some(c) = w.tile_at_mut(px as usize, py as usize) {
+            c.set_wire(color, true)?;
+            if add_actuators {
+                c.set_actuator(true, set_inactive);
+            }
+            count += 1;
+        }
+    }
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced: false,
+        backup_created: bak.is_some(),
+        tiles_modified: count,
+        skipped_chests: 0,
+        summary: format!("Placed {count} {color} wire tile(s) from ({x1},{y1}) to ({x2},{y2})"),
+    })
+}
+
+pub fn place_teleporter_pair(
+    wld_path: &Path,
+    x1: usize,
+    y1: usize,
+    x2: usize,
+    y2: usize,
+    wire_color: &str,
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("place_teleporter_pair ({x1},{y1})<->({x2},{y2})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let protected = w.protected_chest_cells();
+    let mut touched = HashSet::new();
+    let mut skipped_chests = 0usize;
+
+    for &(tx, ty) in &[(x1, y1), (x2, y2)] {
+        if tx + 2 >= w.meta.width || ty >= w.meta.height {
+            return Err(format!("Teleporter position ({tx},{ty}) out of bounds"));
+        }
+        // Teleporter: Tile 235 (3x1, frameX=0/18/36, frameY=0)
+        for col in 0..3usize {
+            let cx = tx + col;
+            if protected.contains(&(cx, ty)) {
+                skipped_chests += 1;
+                continue;
+            }
+            if let Some(c) = w.tile_at_mut(cx, ty) {
+                let mut t = RawTile::framed(235, (col * 18) as i16, 0, c.wall_id, c.wall_color);
+                t.set_wire(wire_color, true)?;
+                *c = t;
+                touched.insert((cx, ty));
+            }
+        }
+        // Switch: Tile 136 (1x1) on center-left above teleporter
+        if ty > 0 && !protected.contains(&(tx, ty - 1)) {
+            if let Some(c) = w.tile_at_mut(tx, ty - 1) {
+                let mut s = RawTile::framed(136, 0, 0, c.wall_id, c.wall_color);
+                s.set_wire(wire_color, true)?;
+                *c = s;
+                touched.insert((tx, ty - 1));
+            }
+        }
+    }
+
+    // Orthogonal wire run: (x1,y1) -> (x2,y1) -> (x2,y2)
+    let mut wire_count = 0usize;
+    let x_lo = x1.min(x2);
+    let x_hi = x1.max(x2);
+    for xx in x_lo..=x_hi {
+        if let Some(c) = w.tile_at_mut(xx, y1) {
+            c.set_wire(wire_color, true)?;
+            wire_count += 1;
+        }
+    }
+    let y_lo = y1.min(y2);
+    let y_hi = y1.max(y2);
+    for yy in y_lo..=y_hi {
+        if let Some(c) = w.tile_at_mut(x2, yy) {
+            c.set_wire(wire_color, true)?;
+            wire_count += 1;
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &touched, false, true)
+            .map_err(|e| e.to_string())?;
+        twld_synced = true;
+    }
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: touched.len() + wire_count,
+        skipped_chests,
+        summary: format!(
+            "Placed linked teleporter pair at ({x1},{y1}) <-> ({x2},{y2}) with {wire_color} wire ({wire_count} wire tiles)"
+        ),
+    })
+}
+
+// === v0.2.0: Slopes, Half-blocks, Paints & Coatings (#5) ===
+
+pub fn set_tile_shape(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    shape: u8,
+) -> Result<EditResult, String> {
+    if shape > 5 {
+        return Err(format!("Invalid shape {shape} (0=normal,1=half,2=down-right,3=down-left,4=up-right,5=up-left)"));
+    }
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("set_tile_shape shape={shape} {width}x{height} at ({x},{y})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let x1 = (x + width).min(w.meta.width);
+    let y1 = (y + height).min(w.meta.height);
+    let mut count = 0usize;
+    for yy in y.min(w.meta.height)..y1 {
+        for xx in x.min(w.meta.width)..x1 {
+            if let Some(c) = w.tile_at_mut(xx, yy) {
+                if c.active {
+                    c.set_shape(shape)?;
+                    count += 1;
+                }
+            }
+        }
+    }
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced: false,
+        backup_created: bak.is_some(),
+        tiles_modified: count,
+        skipped_chests: 0,
+        summary: format!("Set shape={shape} on {count} active tile(s) at ({x},{y})"),
+    })
+}
+
+pub fn paint_region(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    tile_paint: Option<u8>,
+    wall_paint: Option<u8>,
+    echo_block: Option<bool>,
+    echo_wall: Option<bool>,
+    illuminant_block: Option<bool>,
+    illuminant_wall: Option<bool>,
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("paint_region {width}x{height} at ({x},{y})"))?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let x1 = (x + width).min(w.meta.width);
+    let y1 = (y + height).min(w.meta.height);
+    let mut count = 0usize;
+    for yy in y.min(w.meta.height)..y1 {
+        for xx in x.min(w.meta.width)..x1 {
+            if let Some(c) = w.tile_at_mut(xx, yy) {
+                let mut touched = false;
+                if let Some(tp) = tile_paint {
+                    if c.active {
+                        c.tile_color = tp;
+                        touched = true;
+                    }
+                }
+                if let Some(wp) = wall_paint {
+                    if c.wall_id != 0 {
+                        c.wall_color = wp;
+                        touched = true;
+                    }
+                }
+                if echo_block.is_some()
+                    || echo_wall.is_some()
+                    || illuminant_block.is_some()
+                    || illuminant_wall.is_some()
+                {
+                    c.set_coating(echo_block, echo_wall, illuminant_block, illuminant_wall);
+                    touched = true;
+                }
+                if touched {
+                    count += 1;
+                }
+            }
+        }
+    }
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced: false,
+        backup_created: bak.is_some(),
+        tiles_modified: count,
+        skipped_chests: 0,
+        summary: format!("Painted/coated {count} tile(s) in {width}x{height} region at ({x},{y})"),
+    })
+}
+
+// === v0.2.0: Honey pockets, Sunflowers & Minecart tracks (#6) ===
+
+pub fn place_honey_pocket(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    inner_width: usize,
+    inner_height: usize,
+) -> Result<EditResult, String> {
+    let iw = inner_width.max(1);
+    let ih = inner_height.max(1);
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("place_honey_pocket {iw}x{ih} at ({x},{y})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let protected = w.protected_chest_cells();
+    let total_w = iw + 2;
+    let total_h = ih + 2;
+    let mut touched = HashSet::new();
+    let mut skipped_chests = 0usize;
+
+    for dy in 0..total_h {
+        for dx in 0..total_w {
+            let tx = x + dx;
+            let ty = y + dy;
+            if tx >= w.meta.width || ty >= w.meta.height {
+                continue;
+            }
+            if protected.contains(&(tx, ty)) {
+                skipped_chests += 1;
+                continue;
+            }
+            let is_border = dy == 0 || dy == total_h - 1 || dx == 0 || dx == total_w - 1;
+            if let Some(c) = w.tile_at_mut(tx, ty) {
+                if is_border {
+                    // Bubble Block: Tile 379
+                    *c = RawTile::solid(379, c.wall_id, c.wall_color);
+                } else {
+                    let mut h = RawTile::empty();
+                    h.wall_id = c.wall_id;
+                    h.wall_color = c.wall_color;
+                    h.liquid_type = LIQUID_HONEY;
+                    h.liquid_amount = 255;
+                    *c = h;
+                }
+                touched.insert((tx, ty));
+            }
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &touched, false, true)
+            .map_err(|e| e.to_string())?;
+        twld_synced = true;
+    }
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: touched.len(),
+        skipped_chests,
+        summary: format!("Placed {iw}x{ih} Bubble-enclosed Honey pocket at ({x},{y})"),
+    })
+}
+
+pub fn place_sunflower(wld_path: &Path, x: usize, y: usize) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(wld_path, &format!("place_sunflower at ({x},{y})"))?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    if y < 3 || x + 1 >= w.meta.width || y + 1 >= w.meta.height {
+        return Err(format!("Sunflower position ({x},{y}) out of bounds (needs y >= 3)"));
+    }
+    let protected = w.protected_chest_cells();
+    let mut touched = HashSet::new();
+    let mut skipped_chests = 0usize;
+
+    // 2 Grass blocks (Tile 2) underneath at y+1
+    for col in 0..2usize {
+        let (tx, ty) = (x + col, y + 1);
+        if protected.contains(&(tx, ty)) {
+            skipped_chests += 1;
+            continue;
+        }
+        if let Some(c) = w.tile_at_mut(tx, ty) {
+            *c = RawTile::solid(2, c.wall_id, c.wall_color);
+            touched.insert((tx, ty));
+        }
+    }
+    // Sunflower (Tile 27, 2x4) at (x..=x+1, y-3..=y)
+    for row in 0..4usize {
+        for col in 0..2usize {
+            let (tx, ty) = (x + col, y - 3 + row);
+            if protected.contains(&(tx, ty)) {
+                skipped_chests += 1;
+                continue;
+            }
+            if let Some(c) = w.tile_at_mut(tx, ty) {
+                *c = RawTile::framed(27, (col * 18) as i16, (row * 18) as i16, c.wall_id, c.wall_color);
+                touched.insert((tx, ty));
+            }
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &touched, false, true)
+            .map_err(|e| e.to_string())?;
+        twld_synced = true;
+    }
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: touched.len(),
+        skipped_chests,
+        summary: format!("Placed Sunflower on Grass base at ({x},{y})"),
+    })
+}
+
+pub fn place_minecart_track(
+    wld_path: &Path,
+    x: usize,
+    y: usize,
+    width: usize,
+    clear_headroom: usize,
+) -> Result<EditResult, String> {
+    let _ = history::push_snapshot(
+        wld_path,
+        &format!("place_minecart_track width={width} at ({x},{y})"),
+    )?;
+    let mut w = EditableWorld::load(wld_path).map_err(|e| e.to_string())?;
+    let protected = w.protected_chest_cells();
+    let x1 = (x + width).min(w.meta.width);
+    let y_top = y.saturating_sub(clear_headroom);
+    let mut touched = HashSet::new();
+    let mut skipped_chests = 0usize;
+
+    for xx in x.min(w.meta.width)..x1 {
+        for yy in y_top..y {
+            if protected.contains(&(xx, yy)) {
+                skipped_chests += 1;
+                continue;
+            }
+            if let Some(c) = w.tile_at_mut(xx, yy) {
+                c.active = false;
+                c.tile_id = 0;
+                c.frame_x = 0;
+                c.frame_y = 0;
+                c.tile_color = 0;
+                c.liquid_amount = 0;
+                c.liquid_type = LIQUID_NONE;
+                touched.insert((xx, yy));
+            }
+        }
+        if y < w.meta.height && !protected.contains(&(xx, y)) {
+            if let Some(c) = w.tile_at_mut(xx, y) {
+                // Minecart Track: Tile 314 (horizontal frameX=0, frameY=0)
+                *c = RawTile::framed(314, 0, 0, c.wall_id, c.wall_color);
+                touched.insert((xx, y));
+            }
+        }
+    }
+
+    let bak = w.save(wld_path, true).map_err(|e| e.to_string())?;
+    let mut twld_synced = false;
+    if let Some(twld) = sibling_twld(wld_path) {
+        let _ = sync_cleared_tiles(&twld, w.meta.width, w.meta.height, &touched, false, true)
+            .map_err(|e| e.to_string())?;
+        twld_synced = true;
+    }
+
+    Ok(EditResult {
+        wld_path: wld_path.to_string_lossy().into_owned(),
+        twld_synced,
+        backup_created: bak.is_some(),
+        tiles_modified: touched.len(),
+        skipped_chests,
+        summary: format!(
+            "Placed {} minecart track tile(s) at ({x},{y}) with headroom={clear_headroom}",
+            x1.saturating_sub(x)
+        ),
     })
 }

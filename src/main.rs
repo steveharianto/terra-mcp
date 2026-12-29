@@ -1,4 +1,8 @@
+#![recursion_limit = "256"]
+
 mod arena;
+mod blueprint;
+mod history;
 mod mcp;
 mod twld;
 mod wld;

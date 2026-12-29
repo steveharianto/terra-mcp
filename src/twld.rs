@@ -321,6 +321,446 @@ pub fn sync_cleared_tiles(
     Ok((tiles_zeroed, walls_zeroed))
 }
 
+fn load_twld_root(twld_path: &Path) -> Result<(String, NbtTag, usize), TwldError> {
+    let mut raw = Vec::new();
+    GzDecoder::new(File::open(twld_path)?).read_to_end(&mut raw)?;
+    let mut cur = Cursor::new(raw.as_slice());
+    let root_tag = cur.read_u8()?;
+    if root_tag != 10 {
+        return Err(TwldError::InvalidRoot(root_tag));
+    }
+    let root_name = read_nbt_str(&mut cur)?;
+    let root = read_payload(&mut cur, 10)?;
+    Ok((root_name, root, raw.len()))
+}
+
+fn save_twld_root(
+    twld_path: &Path,
+    root_name: &str,
+    root: &NbtTag,
+    capacity_hint: usize,
+) -> Result<(), TwldError> {
+    let mut out_bytes = Vec::with_capacity(capacity_hint);
+    out_bytes.write_u8(10)?;
+    write_nbt_str(&mut out_bytes, root_name)?;
+    write_payload(&mut out_bytes, root)?;
+
+    let tmp_path = twld_path.with_extension("twld.tmp");
+    {
+        let mut gz = GzEncoder::new(File::create(&tmp_path)?, Compression::fast());
+        gz.write_all(&out_bytes)?;
+        gz.finish()?;
+    }
+    std::fs::remove_file(twld_path)?;
+    std::fs::rename(&tmp_path, twld_path)?;
+    Ok(())
+}
+
+/// List all modded tiles `(mod, name, framed)` and modded walls `(mod, name)` registered in `.twld`.
+pub fn list_modded_palette(
+    twld_path: &Path,
+) -> Result<(Vec<(String, String, bool)>, Vec<(String, String)>), TwldError> {
+    let (_, root, _) = load_twld_root(twld_path)?;
+    let mut tiles = Vec::new();
+    let mut walls = Vec::new();
+    if let Some(tiles_tag) = root.get("tiles") {
+        if let Some(NbtTag::List(_, entries)) = tiles_tag.get("tileMap") {
+            for e in entries {
+                let m = e.get("mod").and_then(NbtTag::as_str).unwrap_or("").to_string();
+                let n = e.get("name").and_then(NbtTag::as_str).unwrap_or("").to_string();
+                let framed = e.get("framed").and_then(NbtTag::as_i32).unwrap_or(0) != 0;
+                if !m.is_empty() && !n.is_empty() {
+                    tiles.push((m, n, framed));
+                }
+            }
+        }
+        if let Some(NbtTag::List(_, entries)) = tiles_tag.get("wallMap") {
+            for e in entries {
+                let m = e.get("mod").and_then(NbtTag::as_str).unwrap_or("").to_string();
+                let n = e.get("name").and_then(NbtTag::as_str).unwrap_or("").to_string();
+                if !m.is_empty() && !n.is_empty() {
+                    walls.push((m, n));
+                }
+            }
+        }
+    }
+    tiles.sort();
+    walls.sort();
+    Ok((tiles, walls))
+}
+
+fn find_or_add_tile_entry(
+    fields: &mut Vec<(String, NbtTag)>,
+    mod_name: &str,
+    tile_name: &str,
+    framed: bool,
+) -> (u16, bool) {
+    let pos = fields.iter().position(|(k, _)| k == "tileMap");
+    let Some(idx) = pos else {
+        let entry = NbtTag::Compound(vec![
+            ("<type>".to_string(), NbtTag::String("Terraria.ModLoader.IO.TileEntry".to_string())),
+            ("value".to_string(), NbtTag::Short(1)),
+            ("mod".to_string(), NbtTag::String(mod_name.to_string())),
+            ("name".to_string(), NbtTag::String(tile_name.to_string())),
+            ("framed".to_string(), NbtTag::Byte(i8::from(framed))),
+            ("fallbackID".to_string(), NbtTag::Short(0)),
+            ("uType".to_string(), NbtTag::String("ModLoader/UnloadedSolidTile".to_string())),
+        ]);
+        fields.push(("tileMap".to_string(), NbtTag::List(10, vec![entry])));
+        return (1, framed);
+    };
+
+    if let NbtTag::List(_, entries) = &mut fields[idx].1 {
+        let mut max_val: u16 = 0;
+        for e in entries.iter() {
+            let val = e.get("value").and_then(NbtTag::as_i32).unwrap_or(0) as u16;
+            if val > max_val {
+                max_val = val;
+            }
+            if e.get("mod").and_then(NbtTag::as_str) == Some(mod_name)
+                && e.get("name").and_then(NbtTag::as_str) == Some(tile_name)
+            {
+                let f = e.get("framed").and_then(NbtTag::as_i32).unwrap_or(0) != 0;
+                return (val, f);
+            }
+        }
+        let new_val = max_val.saturating_add(1);
+        let new_entry = if let Some(NbtTag::Compound(template)) = entries.first() {
+            let mut cloned = template.clone();
+            let set_field = |c: &mut Vec<(String, NbtTag)>, key: &str, v: NbtTag| {
+                if let Some((_, existing)) = c.iter_mut().find(|(k, _)| k == key) {
+                    *existing = v;
+                } else {
+                    c.push((key.to_string(), v));
+                }
+            };
+            set_field(&mut cloned, "value", NbtTag::Short(new_val as i16));
+            set_field(&mut cloned, "mod", NbtTag::String(mod_name.to_string()));
+            set_field(&mut cloned, "name", NbtTag::String(tile_name.to_string()));
+            set_field(&mut cloned, "framed", NbtTag::Byte(i8::from(framed)));
+            set_field(&mut cloned, "fallbackID", NbtTag::Short(0));
+            set_field(
+                &mut cloned,
+                "uType",
+                NbtTag::String("ModLoader/UnloadedSolidTile".to_string()),
+            );
+            NbtTag::Compound(cloned)
+        } else {
+            NbtTag::Compound(vec![
+                ("<type>".to_string(), NbtTag::String("Terraria.ModLoader.IO.TileEntry".to_string())),
+                ("value".to_string(), NbtTag::Short(new_val as i16)),
+                ("mod".to_string(), NbtTag::String(mod_name.to_string())),
+                ("name".to_string(), NbtTag::String(tile_name.to_string())),
+                ("framed".to_string(), NbtTag::Byte(i8::from(framed))),
+                ("fallbackID".to_string(), NbtTag::Short(0)),
+                ("uType".to_string(), NbtTag::String("ModLoader/UnloadedSolidTile".to_string())),
+            ])
+        };
+        entries.push(new_entry);
+        (new_val, framed)
+    } else {
+        (1, framed)
+    }
+}
+
+fn find_or_add_wall_entry(
+    fields: &mut Vec<(String, NbtTag)>,
+    mod_name: &str,
+    wall_name: &str,
+) -> u16 {
+    let pos = fields.iter().position(|(k, _)| k == "wallMap");
+    let Some(idx) = pos else {
+        let entry = NbtTag::Compound(vec![
+            ("<type>".to_string(), NbtTag::String("Terraria.ModLoader.IO.WallEntry".to_string())),
+            ("value".to_string(), NbtTag::Short(1)),
+            ("mod".to_string(), NbtTag::String(mod_name.to_string())),
+            ("name".to_string(), NbtTag::String(wall_name.to_string())),
+            ("fallbackID".to_string(), NbtTag::Short(0)),
+            ("uType".to_string(), NbtTag::String("ModLoader/UnloadedWall".to_string())),
+        ]);
+        fields.push(("wallMap".to_string(), NbtTag::List(10, vec![entry])));
+        return 1;
+    };
+
+    if let NbtTag::List(_, entries) = &mut fields[idx].1 {
+        let mut max_val: u16 = 0;
+        for e in entries.iter() {
+            let val = e.get("value").and_then(NbtTag::as_i32).unwrap_or(0) as u16;
+            if val > max_val {
+                max_val = val;
+            }
+            if e.get("mod").and_then(NbtTag::as_str) == Some(mod_name)
+                && e.get("name").and_then(NbtTag::as_str) == Some(wall_name)
+            {
+                return val;
+            }
+        }
+        let new_val = max_val.saturating_add(1);
+        let new_entry = if let Some(NbtTag::Compound(template)) = entries.first() {
+            let mut cloned = template.clone();
+            let set_field = |c: &mut Vec<(String, NbtTag)>, key: &str, v: NbtTag| {
+                if let Some((_, existing)) = c.iter_mut().find(|(k, _)| k == key) {
+                    *existing = v;
+                } else {
+                    c.push((key.to_string(), v));
+                }
+            };
+            set_field(&mut cloned, "value", NbtTag::Short(new_val as i16));
+            set_field(&mut cloned, "mod", NbtTag::String(mod_name.to_string()));
+            set_field(&mut cloned, "name", NbtTag::String(wall_name.to_string()));
+            set_field(&mut cloned, "fallbackID", NbtTag::Short(0));
+            set_field(
+                &mut cloned,
+                "uType",
+                NbtTag::String("ModLoader/UnloadedWall".to_string()),
+            );
+            NbtTag::Compound(cloned)
+        } else {
+            NbtTag::Compound(vec![
+                ("<type>".to_string(), NbtTag::String("Terraria.ModLoader.IO.WallEntry".to_string())),
+                ("value".to_string(), NbtTag::Short(new_val as i16)),
+                ("mod".to_string(), NbtTag::String(mod_name.to_string())),
+                ("name".to_string(), NbtTag::String(wall_name.to_string())),
+                ("fallbackID".to_string(), NbtTag::Short(0)),
+                ("uType".to_string(), NbtTag::String("ModLoader/UnloadedWall".to_string())),
+            ])
+        };
+        entries.push(new_entry);
+        new_val
+    } else {
+        1
+    }
+}
+
+/// Place modded tiles into `.twld` (`tileMap` + `tileData`) using exact `(save_type, paint, [fx, fy if framed])` byte order.
+pub fn place_modded_tiles(
+    twld_path: &Path,
+    width: usize,
+    height: usize,
+    mod_name: &str,
+    tile_name: &str,
+    framed: bool,
+    frame_x: i16,
+    frame_y: i16,
+    paint: u8,
+    coords: &HashSet<(usize, usize)>,
+) -> Result<(u16, usize), TwldError> {
+    if coords.is_empty() {
+        return Ok((0, 0));
+    }
+    let (root_name, mut root, raw_len) = load_twld_root(twld_path)?;
+    let mut save_type = 0u16;
+    let mut placed = 0usize;
+
+    if let Some(root_fields) = root.as_compound_mut() {
+        if let Some((_, tiles_tag)) = root_fields.iter_mut().find(|(k, _)| k == "tiles") {
+            if let Some(fields) = tiles_tag.as_compound_mut() {
+                let (st, is_framed) = find_or_add_tile_entry(fields, mod_name, tile_name, framed);
+                save_type = st;
+                let mut framed_map: HashMap<u16, bool> = HashMap::new();
+                if let Some((_, NbtTag::List(_, entries))) = fields.iter().find(|(k, _)| k == "tileMap") {
+                    for entry in entries {
+                        let val = entry.get("value").and_then(NbtTag::as_i32).unwrap_or(0) as u16;
+                        let fr = entry.get("framed").and_then(NbtTag::as_i32).unwrap_or(0) != 0;
+                        framed_map.insert(val, fr);
+                    }
+                }
+                framed_map.insert(save_type, is_framed);
+
+                if let Some((_, NbtTag::ByteArray(tile_bytes))) =
+                    fields.iter_mut().find(|(k, _)| k == "tileData")
+                {
+                    let mut tc = Cursor::new(tile_bytes.as_slice());
+                    let mut new_td = Vec::with_capacity(tile_bytes.len() + coords.len() * 7);
+                    for x in 0..width {
+                        for y in 0..height {
+                            let cur_st = tc.read_u16::<LittleEndian>()?;
+                            let (cur_paint, cur_fr, cur_fx, cur_fy) = if cur_st == 0 {
+                                (0u8, false, 0i16, 0i16)
+                            } else {
+                                let p = tc.read_u8()?;
+                                let fr = framed_map.get(&cur_st).copied().unwrap_or(false);
+                                let (fx, fy) = if fr {
+                                    (tc.read_i16::<LittleEndian>()?, tc.read_i16::<LittleEndian>()?)
+                                } else {
+                                    (0, 0)
+                                };
+                                (p, fr, fx, fy)
+                            };
+
+                            if coords.contains(&(x, y)) {
+                                new_td.write_u16::<LittleEndian>(save_type)?;
+                                new_td.write_u8(paint)?;
+                                if is_framed {
+                                    new_td.write_i16::<LittleEndian>(frame_x)?;
+                                    new_td.write_i16::<LittleEndian>(frame_y)?;
+                                }
+                                placed += 1;
+                            } else if cur_st == 0 {
+                                new_td.write_u16::<LittleEndian>(0)?;
+                            } else {
+                                new_td.write_u16::<LittleEndian>(cur_st)?;
+                                new_td.write_u8(cur_paint)?;
+                                if cur_fr {
+                                    new_td.write_i16::<LittleEndian>(cur_fx)?;
+                                    new_td.write_i16::<LittleEndian>(cur_fy)?;
+                                }
+                            }
+                        }
+                    }
+                    *tile_bytes = new_td;
+                }
+            }
+        }
+    }
+
+    if placed > 0 {
+        save_twld_root(twld_path, &root_name, &root, raw_len + coords.len() * 7)?;
+    }
+    Ok((save_type, placed))
+}
+
+/// Place modded walls into `.twld` (`wallMap` + `wallData`).
+pub fn place_modded_walls(
+    twld_path: &Path,
+    width: usize,
+    height: usize,
+    mod_name: &str,
+    wall_name: &str,
+    paint: u8,
+    coords: &HashSet<(usize, usize)>,
+) -> Result<(u16, usize), TwldError> {
+    if coords.is_empty() {
+        return Ok((0, 0));
+    }
+    let (root_name, mut root, raw_len) = load_twld_root(twld_path)?;
+    let mut save_type = 0u16;
+    let mut placed = 0usize;
+
+    if let Some(root_fields) = root.as_compound_mut() {
+        if let Some((_, tiles_tag)) = root_fields.iter_mut().find(|(k, _)| k == "tiles") {
+            if let Some(fields) = tiles_tag.as_compound_mut() {
+                save_type = find_or_add_wall_entry(fields, mod_name, wall_name);
+                if let Some((_, NbtTag::ByteArray(wall_bytes))) =
+                    fields.iter_mut().find(|(k, _)| k == "wallData")
+                {
+                    let mut wc = Cursor::new(wall_bytes.as_slice());
+                    let mut new_wd = Vec::with_capacity(wall_bytes.len() + coords.len() * 3);
+                    for x in 0..width {
+                        for y in 0..height {
+                            let cur_st = wc.read_u16::<LittleEndian>()?;
+                            let cur_paint = if cur_st == 0 { 0u8 } else { wc.read_u8()? };
+                            if coords.contains(&(x, y)) {
+                                new_wd.write_u16::<LittleEndian>(save_type)?;
+                                new_wd.write_u8(paint)?;
+                                placed += 1;
+                            } else if cur_st == 0 {
+                                new_wd.write_u16::<LittleEndian>(0)?;
+                            } else {
+                                new_wd.write_u16::<LittleEndian>(cur_st)?;
+                                new_wd.write_u8(cur_paint)?;
+                            }
+                        }
+                    }
+                    *wall_bytes = new_wd;
+                }
+            }
+        }
+    }
+
+    if placed > 0 {
+        save_twld_root(twld_path, &root_name, &root, raw_len + coords.len() * 3)?;
+    }
+    Ok((save_type, placed))
+}
+
+/// Read Calamity `DownedBossSystem.downedFlags` strings from `.twld`.
+pub fn read_calamity_boss_flags(twld_path: &Path) -> Vec<String> {
+    let Ok((_, root, _)) = load_twld_root(twld_path) else {
+        return Vec::new();
+    };
+    let Some(NbtTag::List(_, mod_data)) = root.get("modData") else {
+        return Vec::new();
+    };
+    for entry in mod_data {
+        if entry.get("mod").and_then(NbtTag::as_str) == Some("CalamityMod")
+            && entry.get("name").and_then(NbtTag::as_str) == Some("DownedBossSystem")
+        {
+            if let Some(NbtTag::List(_, flags)) = entry.get("data").and_then(|d| d.get("downedFlags")) {
+                return flags
+                    .iter()
+                    .filter_map(NbtTag::as_str)
+                    .map(ToString::to_string)
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Set or clear a Calamity `DownedBossSystem.downedFlags` entry. Returns `Ok(true)` if changed.
+pub fn set_calamity_boss_flag(
+    twld_path: &Path,
+    flag: &str,
+    downed: bool,
+) -> Result<bool, TwldError> {
+    let (root_name, mut root, raw_len) = load_twld_root(twld_path)?;
+    let mut changed = false;
+    let mut found_sys = false;
+
+    if let Some(root_fields) = root.as_compound_mut() {
+        if let Some((_, NbtTag::List(_, mod_data))) =
+            root_fields.iter_mut().find(|(k, _)| k == "modData")
+        {
+            for entry in mod_data.iter_mut() {
+                let is_cal_boss = entry.get("mod").and_then(NbtTag::as_str) == Some("CalamityMod")
+                    && entry.get("name").and_then(NbtTag::as_str) == Some("DownedBossSystem");
+                if !is_cal_boss {
+                    continue;
+                }
+                found_sys = true;
+                if let Some(efields) = entry.as_compound_mut() {
+                    if let Some((_, NbtTag::Compound(dfields))) =
+                        efields.iter_mut().find(|(k, _)| k == "data")
+                    {
+                        if let Some((_, NbtTag::List(elem_tag, list))) =
+                            dfields.iter_mut().find(|(k, _)| k == "downedFlags")
+                        {
+                            *elem_tag = 8; // String
+                            let exists = list.iter().any(|v| v.as_str() == Some(flag));
+                            if downed && !exists {
+                                list.push(NbtTag::String(flag.to_string()));
+                                changed = true;
+                            } else if !downed && exists {
+                                list.retain(|v| v.as_str() != Some(flag));
+                                changed = true;
+                            }
+                        } else if downed {
+                            dfields.push((
+                                "downedFlags".to_string(),
+                                NbtTag::List(8, vec![NbtTag::String(flag.to_string())]),
+                            ));
+                            changed = true;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if !found_sys {
+        return Err(TwldError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "CalamityMod DownedBossSystem not found in .twld modData",
+        )));
+    }
+    if changed {
+        save_twld_root(twld_path, &root_name, &root, raw_len + 64)?;
+    }
+    Ok(changed)
+}
+
 #[allow(dead_code)]
 pub fn read_used_mods(twld_path: &Path) -> Vec<String> {
     let Ok(f) = File::open(twld_path) else {
