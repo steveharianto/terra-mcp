@@ -735,6 +735,67 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "live_give_item",
+            "description": "Give vanilla or modded items directly to the active player in-game via TerraMcpBridge. Supports internal names, display names (e.g. 'Terra Blade'), numeric IDs, and 'ModName:ItemName', plus optional prefix (e.g. 'Legendary', 'Warding').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item": { "type": "string", "description": "Item display name, internal name, ID, or 'ModName:ItemName'." },
+                    "stack": { "type": "integer", "default": 1 },
+                    "prefix": { "type": "string", "description": "Optional prefix name or ID (e.g. 'Legendary', 'Menacing', 'Warding')." }
+                },
+                "required": ["item"]
+            }
+        },
+        {
+            "name": "live_remove_item",
+            "description": "Remove items from the active player's live inventory (and optionally personal banks) by item name/ID or slot index via TerraMcpBridge.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item": { "type": "string", "description": "Item display name, internal name, ID, or 'ModName:ItemName'." },
+                    "slot": { "type": "integer", "description": "Specific inventory slot index (0..57)." },
+                    "count": { "type": "integer", "default": 0, "description": "Number to remove (0 = remove all matching)." },
+                    "include_banks": { "type": "boolean", "default": false }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_teleport",
+            "description": "Teleport the active player in-game via TerraMcpBridge to a named destination ('spawn', 'dungeon', 'underworld', 'left_ocean', 'right_ocean') or exact/relative tile coordinates (resets velocity & fall damage).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "destination": { "type": "string", "description": "spawn, dungeon, underworld, left_ocean, or right_ocean." },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "relative_to_player": { "type": "boolean", "default": false }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_world_control",
+            "description": "Live world and player control via TerraMcpBridge: change time of day, toggle rain/blood moon/eclipse, heal player (clears debuffs only), clear nearby enemies, or spawn an NPC/boss (vanilla or 'ModName:NpcName').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "time_of_day": { "type": "string", "description": "dawn, noon, dusk, or midnight." },
+                    "day_time": { "type": "boolean" },
+                    "time": { "type": "number" },
+                    "rain": { "type": "boolean" },
+                    "blood_moon": { "type": "boolean" },
+                    "eclipse": { "type": "boolean" },
+                    "heal_player": { "type": "boolean" },
+                    "clear_enemies": { "type": "boolean" },
+                    "include_bosses": { "type": "boolean", "default": false },
+                    "spawn_npc": { "type": "string", "description": "Vanilla NPC name/ID or 'ModName:NpcName'." }
+                },
+                "required": []
+            }
+        },
+        {
             "name": "find_tiles",
             "description": "Search a world region by vanilla tile ID, wall ID, liquid type, wire color, or paint.",
             "inputSchema": {
@@ -1353,6 +1414,10 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
         "live_skybridge" => bridge::live_skybridge(args)?,
         "live_hellevator" => bridge::live_hellevator(args)?,
         "live_npc_houses" => bridge::live_npc_houses(args)?,
+        "live_give_item" => bridge::live_give_item(args)?,
+        "live_remove_item" => bridge::live_remove_item(args)?,
+        "live_teleport" => bridge::live_teleport(args)?,
+        "live_world_control" => bridge::live_world_control(args)?,
         "find_tiles" => serde_json::to_value(world_dyn::find_tiles(
             Path::new(get_str("wld_path")?),
             args.get("x").and_then(Value::as_u64).unwrap_or(0) as usize,

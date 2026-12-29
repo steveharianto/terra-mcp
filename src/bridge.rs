@@ -343,3 +343,44 @@ pub fn live_npc_houses(args: &Value) -> Result<Value, String> {
     copy_key(args, &mut p, "protect_chests", "protectChests");
     request_json("POST", "/world/build-npc-houses", Some(&Value::Object(p)))
 }
+
+pub fn live_give_item(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "item", "item");
+    copy_key(args, &mut p, "stack", "stack");
+    copy_key(args, &mut p, "prefix", "prefix");
+    request_json("POST", "/player/give", Some(&Value::Object(p)))
+}
+
+pub fn live_remove_item(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "item", "item");
+    copy_key(args, &mut p, "slot", "slot");
+    copy_key(args, &mut p, "count", "count");
+    copy_key(args, &mut p, "include_banks", "includeBanks");
+    request_json("POST", "/player/remove", Some(&Value::Object(p)))
+}
+
+pub fn live_teleport(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "relative_to_player", "relativeToPlayer");
+    copy_key(args, &mut p, "destination", "destination");
+    request_json("POST", "/player/teleport", Some(&Value::Object(p)))
+}
+
+pub fn live_world_control(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "time_of_day", "timeOfDay");
+    copy_key(args, &mut p, "day_time", "dayTime");
+    copy_key(args, &mut p, "time", "time");
+    copy_key(args, &mut p, "rain", "rain");
+    copy_key(args, &mut p, "blood_moon", "bloodMoon");
+    copy_key(args, &mut p, "eclipse", "eclipse");
+    copy_key(args, &mut p, "heal_player", "healPlayer");
+    copy_key(args, &mut p, "clear_enemies", "clearEnemies");
+    copy_key(args, &mut p, "include_bosses", "includeBosses");
+    copy_key(args, &mut p, "spawn_npc", "spawnNpc");
+    request_json("POST", "/world/control", Some(&Value::Object(p)))
+}

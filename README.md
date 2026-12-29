@@ -20,7 +20,7 @@
 
 ---
 
-## Tools (67)
+## Tools (71)
 
 ### Inspection, Catalog & History
 | Tool | Description |
@@ -116,6 +116,8 @@
 | `live_clear_rect` / `live_place_tile` | Excavate or place vanilla/modded (`ModName:TileName`) tiles, walls, and liquids live with chest/TE protection & undo. |
 | `live_build_arena` / `live_skybridge` | Build a full boss arena or Asphalt/Platform/modded skybridge relative to the player live in-game. |
 | `live_hellevator` / `live_npc_houses` | Dig a lined hellevator beside the player or build valid NPC houses live in-game. |
+| `live_give_item` / `live_remove_item` | Give or remove vanilla/modded items (with optional prefix) in the live session. |
+| `live_teleport` / `live_world_control` | Teleport to landmarks/coords, set time/weather/events, heal player, clear enemies, or spawn NPCs/bosses live. |
 
 ---
 
