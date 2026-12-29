@@ -1,0 +1,647 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
+use thiserror::Error;
+
+pub const LIQUID_NONE: u8 = 0;
+pub const LIQUID_WATER: u8 = 1;
+pub const LIQUID_LAVA: u8 = 2;
+pub const LIQUID_HONEY: u8 = 3;
+pub const LIQUID_SHIMMER: u8 = 4;
+
+#[derive(Error, Debug)]
+pub enum WldError {
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid .wld magic header (expected 'relogic')")]
+    InvalidMagic,
+    #[error("Unsupported .wld file type: {0} (expected 2)")]
+    InvalidFileType(u8),
+    #[error("Invalid UTF-8 string in .wld file")]
+    InvalidUtf8,
+    #[error("Missing section offsets (found {0})")]
+    MissingSections(usize),
+    #[error("Tile section mismatch: read cursor {actual}, expected {expected}")]
+    TileSectionMismatch { actual: u64, expected: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawTile {
+    pub active: bool,
+    pub tile_id: u16,
+    pub frame_x: i16,
+    pub frame_y: i16,
+    pub tile_color: u8,
+    pub wall_id: u16,
+    pub wall_color: u8,
+    pub liquid_amount: u8,
+    pub liquid_type: u8,
+    /// Preserved non-length flags from `b2` (wires, actuator, slopes, etc.)
+    pub b2_extra: u8,
+    /// Preserved non-length flags from `b3` (yellow wire, actuator/etc.)
+    pub b3_extra: u8,
+    /// Preserved `b4` coating flags (1.4.4+ / v >= 269)
+    pub b4: u8,
+}
+
+impl RawTile {
+    pub const fn empty() -> Self {
+        Self {
+            active: false,
+            tile_id: 0,
+            frame_x: 0,
+            frame_y: 0,
+            tile_color: 0,
+            wall_id: 0,
+            wall_color: 0,
+            liquid_amount: 0,
+            liquid_type: LIQUID_NONE,
+            b2_extra: 0,
+            b3_extra: 0,
+            b4: 0,
+        }
+    }
+
+    pub const fn framed(tile_id: u16, frame_x: i16, frame_y: i16, wall_id: u16, wall_color: u8) -> Self {
+        Self {
+            active: true,
+            tile_id,
+            frame_x,
+            frame_y,
+            tile_color: 0,
+            wall_id,
+            wall_color,
+            liquid_amount: 0,
+            liquid_type: LIQUID_NONE,
+            b2_extra: 0,
+            b3_extra: 0,
+            b4: 0,
+        }
+    }
+
+    pub const fn solid(tile_id: u16, wall_id: u16, wall_color: u8) -> Self {
+        Self {
+            active: true,
+            tile_id,
+            frame_x: 0,
+            frame_y: 0,
+            tile_color: 0,
+            wall_id,
+            wall_color,
+            liquid_amount: 0,
+            liquid_type: LIQUID_NONE,
+            b2_extra: 0,
+            b3_extra: 0,
+            b4: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct WorldMeta {
+    pub name: String,
+    pub seed: String,
+    pub version: i32,
+    pub width: usize,
+    pub height: usize,
+    pub game_mode: i32,
+    pub spawn_x: i32,
+    pub spawn_y: i32,
+    pub dungeon_x: i32,
+    pub dungeon_y: i32,
+    pub surface_layer: f64,
+    pub rock_layer: f64,
+    pub is_crimson: bool,
+}
+
+pub struct EditableWorld {
+    pub meta: WorldMeta,
+    revision: u32,
+    favorite: u64,
+    section_offsets: Vec<i32>,
+    frame_important: Vec<bool>,
+    importance_raw: Vec<u8>,
+    section_0_raw: Vec<u8>,
+    /// Row-major `y * width + x`
+    pub tiles: Vec<RawTile>,
+    sections_2_plus_raw: Vec<u8>,
+    pub chest_positions: Vec<(i32, i32)>,
+}
+
+fn read_7bit_string<R: Read>(r: &mut R) -> Result<String, WldError> {
+    let mut len: usize = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let b = r.read_u8()?;
+        len |= ((b & 0x7F) as usize) << shift;
+        if (b & 0x80) == 0 {
+            break;
+        }
+        shift += 7;
+        if shift > 28 {
+            return Err(WldError::InvalidUtf8);
+        }
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)?;
+    String::from_utf8(buf).map_err(|_| WldError::InvalidUtf8)
+}
+
+fn write_7bit_string<W: Write>(w: &mut W, s: &str) -> Result<(), WldError> {
+    let bytes = s.as_bytes();
+    let mut n = bytes.len();
+    while n >= 0x80 {
+        w.write_u8(((n as u8) & 0x7F) | 0x80)?;
+        n >>= 7;
+    }
+    w.write_u8(n as u8)?;
+    w.write_all(bytes)?;
+    Ok(())
+}
+
+fn read_bool<R: Read>(r: &mut R) -> Result<bool, WldError> {
+    Ok(r.read_u8()? != 0)
+}
+
+pub fn backup_file_once(path: &Path) -> Result<Option<PathBuf>, std::io::Error> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bak = PathBuf::from(format!("{}.terra-mcp.bak", path.to_string_lossy()));
+    if !bak.exists() {
+        fs::copy(path, &bak)?;
+        Ok(Some(bak))
+    } else {
+        Ok(None)
+    }
+}
+
+impl EditableWorld {
+    pub fn load(path: &Path) -> Result<Self, WldError> {
+        let mut data = Vec::new();
+        File::open(path)?.read_to_end(&mut data)?;
+        let mut cur = Cursor::new(data.as_slice());
+
+        let version = cur.read_i32::<LittleEndian>()?;
+        let mut magic = [0u8; 7];
+        cur.read_exact(&mut magic)?;
+        if &magic != b"relogic" {
+            return Err(WldError::InvalidMagic);
+        }
+        let file_type = cur.read_u8()?;
+        if file_type != 2 {
+            return Err(WldError::InvalidFileType(file_type));
+        }
+        let revision = cur.read_u32::<LittleEndian>()?;
+        let favorite = cur.read_u64::<LittleEndian>()?;
+
+        let section_count = cur.read_i16::<LittleEndian>()? as usize;
+        if section_count < 3 {
+            return Err(WldError::MissingSections(section_count));
+        }
+        let mut section_offsets = Vec::with_capacity(section_count);
+        for _ in 0..section_count {
+            section_offsets.push(cur.read_i32::<LittleEndian>()?);
+        }
+
+        let importance_count = cur.read_i16::<LittleEndian>()? as usize;
+        let importance_bytes = (importance_count + 7) / 8;
+        let mut importance_raw = vec![0u8; importance_bytes];
+        cur.read_exact(&mut importance_raw)?;
+        let mut frame_important = Vec::with_capacity(importance_count);
+        for i in 0..importance_count {
+            frame_important.push(((importance_raw[i / 8] >> (i % 8)) & 1) != 0);
+        }
+
+        let s0 = section_offsets[0] as usize;
+        let s1 = section_offsets[1] as usize;
+        let s2 = section_offsets[2] as usize;
+        let section_0_raw = data[s0..s1].to_vec();
+        let sections_2_plus_raw = data[s2..].to_vec();
+
+        // Parse Section 0 metadata (supports v279 & v329)
+        cur.seek(SeekFrom::Start(section_offsets[0] as u64))?;
+        let name = read_7bit_string(&mut cur)?;
+        let seed = if version >= 179 {
+            read_7bit_string(&mut cur)?
+        } else {
+            String::new()
+        };
+        if version >= 179 {
+            let _ = cur.read_u64::<LittleEndian>()?;
+        }
+        if version >= 181 {
+            let mut guid = [0u8; 16];
+            cur.read_exact(&mut guid)?;
+        }
+        let _world_id = cur.read_i32::<LittleEndian>()?;
+        for _ in 0..4 {
+            let _ = cur.read_i32::<LittleEndian>()?;
+        }
+        let height = cur.read_i32::<LittleEndian>()? as usize;
+        let width = cur.read_i32::<LittleEndian>()? as usize;
+        let game_mode = if version >= 209 {
+            cur.read_i32::<LittleEndian>()?
+        } else if read_bool(&mut cur)? {
+            1
+        } else {
+            0
+        };
+        for min_ver in [222, 227, 238, 239, 241, 249, 266, 267] {
+            if version >= min_ver {
+                let _ = read_bool(&mut cur)?;
+            }
+        }
+        if version >= 280 {
+            let mut v145_flags = [0u8; 9];
+            cur.read_exact(&mut v145_flags)?;
+        }
+        if version >= 141 {
+            let _ = cur.read_i64::<LittleEndian>()?;
+        }
+        let _moon_type = cur.read_u8()?;
+        for _ in 0..17 {
+            let _ = cur.read_i32::<LittleEndian>()?; // treeX(3)+treeStyle(4)+caveBackX(3)+caveBackStyle(4)+ice/jungle/hell(3)
+        }
+        let spawn_x = cur.read_i32::<LittleEndian>()?;
+        let spawn_y = cur.read_i32::<LittleEndian>()?;
+        let surface_layer = cur.read_f64::<LittleEndian>()?;
+        let rock_layer = cur.read_f64::<LittleEndian>()?;
+        let _temp_time = cur.read_f64::<LittleEndian>()?;
+        let _day_time = read_bool(&mut cur)?;
+        let _moon_phase = cur.read_i32::<LittleEndian>()?;
+        let _blood_moon = read_bool(&mut cur)?;
+        let _eclipse = read_bool(&mut cur)?;
+        let dungeon_x = cur.read_i32::<LittleEndian>()?;
+        let dungeon_y = cur.read_i32::<LittleEndian>()?;
+        let is_crimson = read_bool(&mut cur)?;
+
+        // Parse Section 1 Tiles (column-major on disk -> row-major in memory)
+        cur.seek(SeekFrom::Start(section_offsets[1] as u64))?;
+        let mut tiles = vec![RawTile::empty(); width * height];
+        for x in 0..width {
+            let mut y = 0usize;
+            while y < height {
+                let b1 = cur.read_u8()?;
+                let mut b2 = 0u8;
+                let mut b3 = 0u8;
+                let mut b4 = 0u8;
+                if (b1 & 0x01) != 0 {
+                    b2 = cur.read_u8()?;
+                    if (b2 & 0x01) != 0 {
+                        b3 = cur.read_u8()?;
+                        if version >= 269 && (b3 & 0x01) != 0 {
+                            b4 = cur.read_u8()?;
+                        }
+                    }
+                }
+
+                let mut cell = RawTile::empty();
+                cell.b2_extra = b2 & !0x01;
+                cell.b3_extra = b3 & !(0x01 | 0x08 | 0x10 | 0x40 | 0x80);
+                cell.b4 = b4;
+
+                if (b1 & 0x02) != 0 {
+                    cell.active = true;
+                    cell.tile_id = if (b1 & 0x20) != 0 {
+                        cur.read_u16::<LittleEndian>()?
+                    } else {
+                        cur.read_u8()? as u16
+                    };
+                    if frame_important.get(cell.tile_id as usize).copied().unwrap_or(false) {
+                        cell.frame_x = cur.read_i16::<LittleEndian>()?;
+                        cell.frame_y = cur.read_i16::<LittleEndian>()?;
+                    }
+                    if (b3 & 0x08) != 0 {
+                        cell.tile_color = cur.read_u8()?;
+                    }
+                }
+
+                if (b1 & 0x04) != 0 {
+                    cell.wall_id = cur.read_u8()? as u16;
+                    if (b3 & 0x10) != 0 {
+                        cell.wall_color = cur.read_u8()?;
+                    }
+                }
+
+                let liq = (b1 & 0x18) >> 3;
+                if liq != 0 {
+                    cell.liquid_amount = cur.read_u8()?;
+                    cell.liquid_type = if (b3 & 0x80) != 0 {
+                        LIQUID_SHIMMER
+                    } else {
+                        match liq {
+                            1 => LIQUID_WATER,
+                            2 => LIQUID_LAVA,
+                            3 => LIQUID_HONEY,
+                            _ => LIQUID_NONE,
+                        }
+                    };
+                }
+
+                if version >= 222 && (b3 & 0x40) != 0 {
+                    let wall_hi = cur.read_u8()? as u16;
+                    cell.wall_id |= wall_hi << 8;
+                }
+
+                let rle = match (b1 & 0xC0) >> 6 {
+                    0 => 0usize,
+                    1 => cur.read_u8()? as usize,
+                    _ => cur.read_u16::<LittleEndian>()? as usize,
+                };
+
+                let end_y = (y + 1 + rle).min(height);
+                for yy in y..end_y {
+                    tiles[yy * width + x] = cell;
+                }
+                y = end_y;
+            }
+        }
+
+        let actual_pos = cur.position();
+        if actual_pos != section_offsets[2] as u64 {
+            return Err(WldError::TileSectionMismatch {
+                actual: actual_pos,
+                expected: section_offsets[2] as u64,
+            });
+        }
+
+        // Parse chest coordinates (supports both v < 294 and v >= 294)
+        cur.seek(SeekFrom::Start(section_offsets[2] as u64))?;
+        let chest_count = cur.read_i16::<LittleEndian>()? as usize;
+        let global_max_items = if version < 294 {
+            Some(cur.read_i16::<LittleEndian>()? as usize)
+        } else {
+            None
+        };
+        let mut chest_positions = Vec::with_capacity(chest_count);
+        for _ in 0..chest_count {
+            let cx = cur.read_i32::<LittleEndian>()?;
+            let cy = cur.read_i32::<LittleEndian>()?;
+            let _cname = read_7bit_string(&mut cur)?;
+            let max_items = match global_max_items {
+                Some(m) => m,
+                None => cur.read_i32::<LittleEndian>()? as usize,
+            };
+            for _ in 0..max_items {
+                let stack = cur.read_i16::<LittleEndian>()?;
+                if stack > 0 {
+                    let _ = cur.read_i32::<LittleEndian>()?;
+                    let _ = cur.read_u8()?;
+                }
+            }
+            chest_positions.push((cx, cy));
+        }
+
+        Ok(Self {
+            meta: WorldMeta {
+                name,
+                seed,
+                version,
+                width,
+                height,
+                game_mode,
+                spawn_x,
+                spawn_y,
+                dungeon_x,
+                dungeon_y,
+                surface_layer,
+                rock_layer,
+                is_crimson,
+            },
+            revision,
+            favorite,
+            section_offsets,
+            frame_important,
+            importance_raw,
+            section_0_raw,
+            tiles,
+            sections_2_plus_raw,
+            chest_positions,
+        })
+    }
+
+    pub fn protected_chest_cells(&self) -> HashSet<(usize, usize)> {
+        let mut set = HashSet::with_capacity(self.chest_positions.len() * 4);
+        for &(cx, cy) in &self.chest_positions {
+            if cx >= 0 && cy >= 0 {
+                let ux = cx as usize;
+                let uy = cy as usize;
+                set.insert((ux, uy));
+                set.insert((ux + 1, uy));
+                set.insert((ux, uy + 1));
+                set.insert((ux + 1, uy + 1));
+            }
+        }
+        set
+    }
+
+    pub fn is_frame_important(&self, tile_id: u16) -> bool {
+        self.frame_important.get(tile_id as usize).copied().unwrap_or(false)
+    }
+
+    pub fn rename_world(&mut self, new_name: &str) -> Result<(), WldError> {
+        // Replace the leading 7-bit UTF-8 string in section_0_raw
+        let mut cur = Cursor::new(self.section_0_raw.as_slice());
+        let _old_name = read_7bit_string(&mut cur)?;
+        let rest_start = cur.position() as usize;
+        let mut new_s0 = Vec::with_capacity(self.section_0_raw.len() + new_name.len());
+        write_7bit_string(&mut new_s0, new_name)?;
+        new_s0.extend_from_slice(&self.section_0_raw[rest_start..]);
+        self.section_0_raw = new_s0;
+        self.meta.name = new_name.to_string();
+        Ok(())
+    }
+
+    #[inline]
+    pub fn tile_at(&self, x: usize, y: usize) -> Option<&RawTile> {
+        if x >= self.meta.width || y >= self.meta.height {
+            return None;
+        }
+        self.tiles.get(y * self.meta.width + x)
+    }
+
+    #[inline]
+    pub fn tile_at_mut(&mut self, x: usize, y: usize) -> Option<&mut RawTile> {
+        if x >= self.meta.width || y >= self.meta.height {
+            return None;
+        }
+        let w = self.meta.width;
+        self.tiles.get_mut(y * w + x)
+    }
+
+    fn encode_tiles(&self) -> Result<Vec<u8>, WldError> {
+        let width = self.meta.width;
+        let height = self.meta.height;
+        let version = self.meta.version;
+        let mut out = Vec::with_capacity(width * height);
+
+        for x in 0..width {
+            let mut y = 0usize;
+            while y < height {
+                let cell = self.tiles[y * width + x];
+                let mut rle = 0usize;
+                while y + 1 + rle < height && rle < 65535 && self.tiles[(y + 1 + rle) * width + x] == cell {
+                    rle += 1;
+                }
+
+                let mut b1 = 0u8;
+                let mut b2 = cell.b2_extra & !0x01;
+                let mut b3 = cell.b3_extra & !(0x01 | 0x08 | 0x10 | 0x40 | 0x80);
+                let b4 = if version >= 269 { cell.b4 } else { 0 };
+
+                if cell.active {
+                    b1 |= 0x02;
+                    if cell.tile_id > 255 {
+                        b1 |= 0x20;
+                    }
+                    if cell.tile_color != 0 {
+                        b3 |= 0x08;
+                    }
+                }
+                if cell.wall_id != 0 {
+                    b1 |= 0x04;
+                    if cell.wall_color != 0 {
+                        b3 |= 0x10;
+                    }
+                    if version >= 222 && cell.wall_id > 255 {
+                        b3 |= 0x40;
+                    }
+                }
+                if cell.liquid_type != LIQUID_NONE && cell.liquid_amount > 0 {
+                    let liq_bits = match cell.liquid_type {
+                        LIQUID_WATER => 1u8,
+                        LIQUID_LAVA => 2u8,
+                        LIQUID_HONEY => 3u8,
+                        LIQUID_SHIMMER => {
+                            b3 |= 0x80;
+                            1u8
+                        }
+                        _ => 0u8,
+                    };
+                    b1 |= liq_bits << 3;
+                }
+
+                if b4 != 0 {
+                    b3 |= 0x01;
+                }
+                if b3 != 0 {
+                    b2 |= 0x01;
+                }
+                if b2 != 0 {
+                    b1 |= 0x01;
+                }
+
+                if rle > 255 {
+                    b1 |= 0x80;
+                } else if rle > 0 {
+                    b1 |= 0x40;
+                }
+
+                out.write_u8(b1)?;
+                if (b1 & 0x01) != 0 {
+                    out.write_u8(b2)?;
+                    if (b2 & 0x01) != 0 {
+                        out.write_u8(b3)?;
+                        if version >= 269 && (b3 & 0x01) != 0 {
+                            out.write_u8(b4)?;
+                        }
+                    }
+                }
+
+                if cell.active {
+                    if cell.tile_id > 255 {
+                        out.write_u16::<LittleEndian>(cell.tile_id)?;
+                    } else {
+                        out.write_u8(cell.tile_id as u8)?;
+                    }
+                    if self.is_frame_important(cell.tile_id) {
+                        out.write_i16::<LittleEndian>(cell.frame_x)?;
+                        out.write_i16::<LittleEndian>(cell.frame_y)?;
+                    }
+                    if (b3 & 0x08) != 0 {
+                        out.write_u8(cell.tile_color)?;
+                    }
+                }
+
+                if cell.wall_id != 0 {
+                    out.write_u8((cell.wall_id & 0xFF) as u8)?;
+                    if (b3 & 0x10) != 0 {
+                        out.write_u8(cell.wall_color)?;
+                    }
+                }
+
+                if cell.liquid_type != LIQUID_NONE && cell.liquid_amount > 0 {
+                    out.write_u8(cell.liquid_amount)?;
+                }
+
+                if version >= 222 && (b3 & 0x40) != 0 {
+                    out.write_u8((cell.wall_id >> 8) as u8)?;
+                }
+
+                if rle > 255 {
+                    out.write_u16::<LittleEndian>(rle as u16)?;
+                } else if rle > 0 {
+                    out.write_u8(rle as u8)?;
+                }
+
+                y += 1 + rle;
+            }
+        }
+
+        Ok(out)
+    }
+
+    pub fn save(&self, path: &Path, create_backup: bool) -> Result<Option<PathBuf>, WldError> {
+        let bak = if create_backup {
+            backup_file_once(path)?
+        } else {
+            None
+        };
+
+        let sec1 = self.encode_tiles()?;
+        let old_s0_len = (self.section_offsets[1] - self.section_offsets[0]) as i64;
+        let old_s1_len = (self.section_offsets[2] - self.section_offsets[1]) as i64;
+        let sec0_delta = self.section_0_raw.len() as i64 - old_s0_len;
+        let sec1_delta = sec1.len() as i64 - old_s1_len;
+
+        let mut new_offsets = self.section_offsets.clone();
+        new_offsets[1] = (new_offsets[1] as i64 + sec0_delta) as i32;
+        for off in &mut new_offsets[2..] {
+            *off = (*off as i64 + sec0_delta + sec1_delta) as i32;
+        }
+
+        let mut buf = Vec::with_capacity(
+            new_offsets[0] as usize
+                + self.section_0_raw.len()
+                + sec1.len()
+                + self.sections_2_plus_raw.len(),
+        );
+        buf.write_i32::<LittleEndian>(self.meta.version)?;
+        buf.write_all(b"relogic")?;
+        buf.write_u8(2)?;
+        buf.write_u32::<LittleEndian>(self.revision)?;
+        buf.write_u64::<LittleEndian>(self.favorite)?;
+        buf.write_i16::<LittleEndian>(new_offsets.len() as i16)?;
+        for off in &new_offsets {
+            buf.write_i32::<LittleEndian>(*off)?;
+        }
+        buf.write_i16::<LittleEndian>(self.frame_important.len() as i16)?;
+        buf.write_all(&self.importance_raw)?;
+        buf.write_all(&self.section_0_raw)?;
+        buf.write_all(&sec1)?;
+        buf.write_all(&self.sections_2_plus_raw)?;
+
+        // Atomic-ish write via temp sibling then rename
+        let tmp = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));
+        File::create(&tmp)?.write_all(&buf)?;
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(bak)
+    }
+}
