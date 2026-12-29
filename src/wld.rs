@@ -698,6 +698,35 @@ impl EditableWorld {
         self.header_is_crimson_offset = (self.header_is_crimson_offset as isize + delta) as usize;
         self.section_0_raw = new_s0;
         self.meta.name = new_name.to_string();
+
+        // Also update the footer world name (last section: bool(1) + 7-bit string(name) + world_id(i32))
+        // so Terraria's WorldFile.LoadFooter() check passes.
+        if self.section_offsets.len() >= 5 {
+            let tail_base = if self.signs_present {
+                self.section_offsets[4] as usize
+            } else {
+                self.section_offsets[3] as usize
+            };
+            let footer_off = self.section_offsets[self.section_offsets.len() - 1] as usize;
+            if footer_off >= tail_base {
+                let rel = footer_off - tail_base;
+                if rel < self.sections_3_plus_raw.len() && self.sections_3_plus_raw[rel] != 0 {
+                    let mut cur = Cursor::new(&self.sections_3_plus_raw[rel + 1..]);
+                    if let Ok(_old_footer_name) = read_7bit_string(&mut cur) {
+                        let after_name = rel + 1 + cur.position() as usize;
+                        let mut new_tail = Vec::with_capacity(
+                            rel + 1 + new_name.len() + 2 + self.sections_3_plus_raw.len().saturating_sub(after_name),
+                        );
+                        new_tail.extend_from_slice(&self.sections_3_plus_raw[..rel + 1]);
+                        write_7bit_string(&mut new_tail, new_name)?;
+                        if after_name <= self.sections_3_plus_raw.len() {
+                            new_tail.extend_from_slice(&self.sections_3_plus_raw[after_name..]);
+                        }
+                        self.sections_3_plus_raw = new_tail;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
