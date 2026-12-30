@@ -796,6 +796,212 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "live_observe",
+            "description": "PRIMARY real-time AI perception snapshot via TerraMcpBridge v0.4.0. Returns game state (hasFocus/paused/time), player physics/HP/mana/wingTime/cooldowns/loadout, held item, hotbar, equipped gear (incl. modded accessory slots), buffs/debuffs, active bosses & nearest enemies, hostile projectiles, dropped loot, town NPCs, nearby chests/crafting stations, autopilot status, and a compact ASCII tactical vision grid.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vision_width": { "type": "integer", "default": 45 },
+                    "vision_height": { "type": "integer", "default": 27 },
+                    "radius": { "type": "integer", "default": 50 }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_world_map",
+            "description": "Downsampled ASCII world map (or zoomed sub-region) via TerraMcpBridge v0.4.0 with biome/terrain features, fog-of-war toggle, and markers for player (P), spawn (S), dungeon (X), bosses (B), and town NPCs (T).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "cols": { "type": "integer", "default": 100 },
+                    "rows": { "type": "integer", "default": 32 },
+                    "explored_only": { "type": "boolean", "default": false }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_list_skills",
+            "description": "List all built-in skills (quick_heal, quick_mana, quick_buff, quick_mount, quick_grapple, dash_left, dash_right, set_bonus, quick_stack) plus every registered modded and vanilla keybind in the active tModLoader session.",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        },
+        {
+            "name": "live_ai_action",
+            "description": "Real-time stateful 60-FPS player controller via TerraMcpBridge v0.4.0. Keeps moving, jumping, flying, aiming (with velocity prediction), attacking, mining, interacting, dashing, auto-dodging, and auto-healing BETWEEN AI calls. Pass wait_ms (e.g. 500-1500) to get an updated live_observe snapshot back in the same tool call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stop": { "type": "boolean" },
+                    "select_slot": { "type": "integer" },
+                    "select_item": { "type": "string" },
+                    "move": { "type": "string", "description": "left, right, stop, toward_target, away_from_target, or orbit_target." },
+                    "preferred_range": { "type": "number", "default": 18 },
+                    "jump": { "type": "boolean" },
+                    "fly": { "type": "boolean" },
+                    "drop_down": { "type": "boolean" },
+                    "dash": { "type": "string", "description": "left or right." },
+                    "attack": { "type": "boolean" },
+                    "alt_attack": { "type": "boolean" },
+                    "aim": {
+                        "type": "object",
+                        "properties": {
+                            "mode": { "type": "string", "description": "none, npc, nearest_enemy, nearest_boss, or tile." },
+                            "npc_index": { "type": "integer" },
+                            "x": { "type": "integer" },
+                            "y": { "type": "integer" },
+                            "lead_velocity": { "type": "boolean", "default": true }
+                        }
+                    },
+                    "interact": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "integer" },
+                            "y": { "type": "integer" }
+                        }
+                    },
+                    "mine": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "integer" },
+                            "y": { "type": "integer" },
+                            "auto_select_pickaxe": { "type": "boolean", "default": true }
+                        }
+                    },
+                    "skill": { "type": "string", "description": "Built-in skill or modded keybind name (from live_list_skills)." },
+                    "skills": { "type": "array", "items": { "type": "string" } },
+                    "auto_dodge": { "type": "boolean" },
+                    "auto_heal": { "type": "boolean" },
+                    "heal_threshold": { "type": "number", "default": 0.55 },
+                    "duration_ms": { "type": "integer", "default": 2500 },
+                    "wait_ms": { "type": "integer", "description": "Optional non-blocking wait (0..10000 ms) before returning fresh observation." },
+                    "observe_after": { "type": "boolean", "description": "If true (or when wait_ms > 0), returns { action, observation }." }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_ai_sequence",
+            "description": "Timed 60-FPS action choreography/macro timeline via TerraMcpBridge v0.4.0. Send a list of steps with `at_ms` timestamps (and optional `if_hp_below`, `loop`, `loop_count`, `total_duration_ms`) to execute multi-second combos, boss dodges, jumps, dashes, attacks, and modded skills with exact tick timing in a SINGLE tool call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stop": { "type": "boolean" },
+                    "loop": { "type": "boolean", "default": false },
+                    "loop_count": { "type": "integer" },
+                    "total_duration_ms": { "type": "integer" },
+                    "auto_dodge": { "type": "boolean" },
+                    "auto_heal": { "type": "boolean" },
+                    "heal_threshold": { "type": "number", "default": 0.55 },
+                    "wait_ms": { "type": "integer", "description": "Optional non-blocking wait (0..10000 ms) before returning fresh observation." },
+                    "observe_after": { "type": "boolean" },
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "at_ms": { "type": "integer", "description": "When this step triggers relative to sequence start (ms)." },
+                                "if_hp_below": { "type": "number", "description": "Optional 0..1 HP ratio guard." },
+                                "stop": { "type": "boolean" },
+                                "select_slot": { "type": "integer" },
+                                "select_item": { "type": "string" },
+                                "move": { "type": "string" },
+                                "preferred_range": { "type": "number" },
+                                "jump": { "type": "boolean" },
+                                "fly": { "type": "boolean" },
+                                "drop_down": { "type": "boolean" },
+                                "dash": { "type": "string" },
+                                "attack": { "type": "boolean" },
+                                "alt_attack": { "type": "boolean" },
+                                "skill": { "type": "string" },
+                                "skills": { "type": "array", "items": { "type": "string" } },
+                                "aim": { "type": "object" },
+                                "interact": { "type": "object" },
+                                "mine": { "type": "object" }
+                            }
+                        }
+                    }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_ai_navigate",
+            "description": "Autonomous 60-FPS goal autopilot via TerraMcpBridge v0.4.0: 'to_tile', 'to_npc', 'to_item', 'kite_boss' (preferred-range orbit + auto-dodge + auto-attack + auto-heal), 'explore' (left/right with obstacle jump & lava avoidance), or 'stop'. Supports wait_ms + observe_after.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "description": "to_tile, to_npc, to_item, kite_boss, explore, or stop." },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "npc_index": { "type": "integer" },
+                    "item_index": { "type": "integer" },
+                    "direction": { "type": "string", "description": "left or right (for explore)." },
+                    "arrival_radius": { "type": "number" },
+                    "preferred_range": { "type": "number", "default": 18 },
+                    "auto_dodge": { "type": "boolean", "default": true },
+                    "auto_attack": { "type": "boolean", "default": true },
+                    "auto_heal": { "type": "boolean", "default": true },
+                    "heal_threshold": { "type": "number", "default": 0.55 },
+                    "duration_ms": { "type": "integer", "default": 8000 },
+                    "wait_ms": { "type": "integer" },
+                    "observe_after": { "type": "boolean" }
+                },
+                "required": ["mode"]
+            }
+        },
+        {
+            "name": "live_manage_inventory",
+            "description": "Full live inventory, equipment & chest manager via TerraMcpBridge v0.4.0. Actions: select_slot, move (swap/merge/split across inventory, armor, accessories, socialArmor, socialAccessories, misc, piggyBank, safe, defendersForge, voidVault, modAccessory, chest), equip (smart-detects armor/accessory/modAccessory/mount/cart/hook/pet), unequip, switch_loadout (0..2), use_item, quick_stack, trash, loot_all, deposit_all, open_chest, close_chest, read_chest.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string" },
+                    "slot": { "type": "integer" },
+                    "item": { "type": "string" },
+                    "from_container": { "type": "string", "default": "inventory" },
+                    "from_slot": { "type": "integer" },
+                    "to_container": { "type": "string", "default": "inventory" },
+                    "to_slot": { "type": "integer" },
+                    "target_slot": { "type": "integer" },
+                    "chest_index": { "type": "integer", "description": "Optional chest index for open_chest, read_chest, loot_all, or deposit_all." },
+                    "count": { "type": "integer" },
+                    "loadout": { "type": "integer" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "live_list_recipes",
+            "description": "List vanilla and modded crafting recipes via TerraMcpBridge v0.4.0 using live nearby crafting stations, liquids, and player inventory. Set craftable_only=true to see only what can be crafted right now.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional item name substring filter (e.g. 'Torch', 'Desert Medallion', 'Work Bench')." },
+                    "craftable_only": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "default": 60 }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "live_craft",
+            "description": "Craft any vanilla or modded recipe live in-game via TerraMcpBridge v0.4.0 (consumes real ingredients with full Alchemy Table/station/condition support). Pass recipe_index or item name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recipe_index": { "type": "integer" },
+                    "item": { "type": "string", "description": "Item name (e.g. 'Work Bench', 'Torch', 'Suspicious Looking Eye', 'Desert Medallion')." },
+                    "count": { "type": "integer", "default": 1 }
+                },
+                "required": []
+            }
+        },
+        {
             "name": "find_tiles",
             "description": "Search a world region by vanilla tile ID, wall ID, liquid type, wire color, or paint.",
             "inputSchema": {
@@ -1418,6 +1624,15 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
         "live_remove_item" => bridge::live_remove_item(args)?,
         "live_teleport" => bridge::live_teleport(args)?,
         "live_world_control" => bridge::live_world_control(args)?,
+        "live_observe" => bridge::live_observe(args)?,
+        "live_world_map" => bridge::live_world_map(args)?,
+        "live_list_skills" => bridge::live_list_skills()?,
+        "live_ai_action" => bridge::live_ai_action(args)?,
+        "live_ai_sequence" => bridge::live_ai_sequence(args)?,
+        "live_ai_navigate" => bridge::live_ai_navigate(args)?,
+        "live_manage_inventory" => bridge::live_manage_inventory(args)?,
+        "live_list_recipes" => bridge::live_list_recipes(args)?,
+        "live_craft" => bridge::live_craft(args)?,
         "find_tiles" => serde_json::to_value(world_dyn::find_tiles(
             Path::new(get_str("wld_path")?),
             args.get("x").and_then(Value::as_u64).unwrap_or(0) as usize,

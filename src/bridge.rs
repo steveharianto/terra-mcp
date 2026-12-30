@@ -384,3 +384,237 @@ pub fn live_world_control(args: &Value) -> Result<Value, String> {
     copy_key(args, &mut p, "spawn_npc", "spawnNpc");
     request_json("POST", "/world/control", Some(&Value::Object(p)))
 }
+
+pub fn live_observe(args: &Value) -> Result<Value, String> {
+    let mut qs = Vec::new();
+    if let Some(w) = args.get("vision_width").and_then(Value::as_i64) {
+        qs.push(format!("visionW={w}"));
+    }
+    if let Some(h) = args.get("vision_height").and_then(Value::as_i64) {
+        qs.push(format!("visionH={h}"));
+    }
+    if let Some(r) = args.get("radius").and_then(Value::as_i64) {
+        qs.push(format!("radius={r}"));
+    }
+    let path = if qs.is_empty() {
+        "/ai/observe".to_string()
+    } else {
+        format!("/ai/observe?{}", qs.join("&"))
+    };
+    request_json("GET", &path, None)
+}
+
+pub fn live_world_map(args: &Value) -> Result<Value, String> {
+    let mut qs = Vec::new();
+    for (src, dst) in [
+        ("x", "x"),
+        ("y", "y"),
+        ("width", "width"),
+        ("height", "height"),
+        ("cols", "cols"),
+        ("rows", "rows"),
+    ] {
+        if let Some(v) = args.get(src).and_then(Value::as_i64) {
+            qs.push(format!("{dst}={v}"));
+        }
+    }
+    if let Some(exp) = args.get("explored_only").and_then(Value::as_bool) {
+        qs.push(format!("exploredOnly={exp}"));
+    }
+    let path = if qs.is_empty() {
+        "/ai/map".to_string()
+    } else {
+        format!("/ai/map?{}", qs.join("&"))
+    };
+    request_json("GET", &path, None)
+}
+
+pub fn live_list_skills() -> Result<Value, String> {
+    request_json("GET", "/ai/skills", None)
+}
+
+pub fn live_ai_action(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "stop", "stop");
+    copy_key(args, &mut p, "select_slot", "selectSlot");
+    copy_key(args, &mut p, "select_item", "selectItem");
+    copy_key(args, &mut p, "move", "move");
+    copy_key(args, &mut p, "preferred_range", "preferredRange");
+    copy_key(args, &mut p, "jump", "jump");
+    copy_key(args, &mut p, "fly", "fly");
+    copy_key(args, &mut p, "drop_down", "dropDown");
+    copy_key(args, &mut p, "dash", "dash");
+    copy_key(args, &mut p, "attack", "attack");
+    copy_key(args, &mut p, "alt_attack", "altAttack");
+    copy_key(args, &mut p, "skill", "skill");
+    copy_key(args, &mut p, "skills", "skills");
+    copy_key(args, &mut p, "auto_dodge", "autoDodge");
+    copy_key(args, &mut p, "auto_heal", "autoHeal");
+    copy_key(args, &mut p, "heal_threshold", "healThreshold");
+    copy_key(args, &mut p, "duration_ms", "durationMs");
+    copy_key(args, &mut p, "wait_ms", "waitMs");
+    copy_key(args, &mut p, "observe_after", "observeAfter");
+
+    if let Some(aim) = args.get("aim").and_then(Value::as_object) {
+        let mut am = serde_json::Map::new();
+        let aim_val = Value::Object(aim.clone());
+        copy_key(&aim_val, &mut am, "mode", "mode");
+        copy_key(&aim_val, &mut am, "npc_index", "npcIndex");
+        copy_key(&aim_val, &mut am, "x", "x");
+        copy_key(&aim_val, &mut am, "y", "y");
+        copy_key(&aim_val, &mut am, "lead_velocity", "leadVelocity");
+        p.insert("aim".to_string(), Value::Object(am));
+    }
+    if let Some(inter) = args.get("interact").and_then(Value::as_object) {
+        let mut im = serde_json::Map::new();
+        let inter_val = Value::Object(inter.clone());
+        copy_key(&inter_val, &mut im, "x", "x");
+        copy_key(&inter_val, &mut im, "y", "y");
+        p.insert("interact".to_string(), Value::Object(im));
+    }
+    if let Some(mine) = args.get("mine").and_then(Value::as_object) {
+        let mut mm = serde_json::Map::new();
+        let mine_val = Value::Object(mine.clone());
+        copy_key(&mine_val, &mut mm, "x", "x");
+        copy_key(&mine_val, &mut mm, "y", "y");
+        copy_key(&mine_val, &mut mm, "auto_select_pickaxe", "autoSelectPickaxe");
+        p.insert("mine".to_string(), Value::Object(mm));
+    }
+
+    request_json("POST", "/ai/act", Some(&Value::Object(p)))
+}
+
+fn map_step_obj(args: &Value) -> Value {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "at_ms", "atMs");
+    copy_key(args, &mut p, "atMs", "atMs");
+    copy_key(args, &mut p, "if_hp_below", "ifHpBelow");
+    copy_key(args, &mut p, "stop", "stop");
+    copy_key(args, &mut p, "select_slot", "selectSlot");
+    copy_key(args, &mut p, "select_item", "selectItem");
+    copy_key(args, &mut p, "move", "move");
+    copy_key(args, &mut p, "preferred_range", "preferredRange");
+    copy_key(args, &mut p, "jump", "jump");
+    copy_key(args, &mut p, "fly", "fly");
+    copy_key(args, &mut p, "drop_down", "dropDown");
+    copy_key(args, &mut p, "dash", "dash");
+    copy_key(args, &mut p, "attack", "attack");
+    copy_key(args, &mut p, "alt_attack", "altAttack");
+    copy_key(args, &mut p, "skill", "skill");
+    copy_key(args, &mut p, "skills", "skills");
+    copy_key(args, &mut p, "auto_dodge", "autoDodge");
+    copy_key(args, &mut p, "auto_heal", "autoHeal");
+    copy_key(args, &mut p, "heal_threshold", "healThreshold");
+
+    if let Some(aim) = args.get("aim").and_then(Value::as_object) {
+        let mut am = serde_json::Map::new();
+        let aim_val = Value::Object(aim.clone());
+        copy_key(&aim_val, &mut am, "mode", "mode");
+        copy_key(&aim_val, &mut am, "npc_index", "npcIndex");
+        copy_key(&aim_val, &mut am, "x", "x");
+        copy_key(&aim_val, &mut am, "y", "y");
+        copy_key(&aim_val, &mut am, "lead_velocity", "leadVelocity");
+        p.insert("aim".to_string(), Value::Object(am));
+    }
+    if let Some(inter) = args.get("interact").and_then(Value::as_object) {
+        let mut im = serde_json::Map::new();
+        let inter_val = Value::Object(inter.clone());
+        copy_key(&inter_val, &mut im, "x", "x");
+        copy_key(&inter_val, &mut im, "y", "y");
+        p.insert("interact".to_string(), Value::Object(im));
+    }
+    if let Some(mine) = args.get("mine").and_then(Value::as_object) {
+        let mut mm = serde_json::Map::new();
+        let mine_val = Value::Object(mine.clone());
+        copy_key(&mine_val, &mut mm, "x", "x");
+        copy_key(&mine_val, &mut mm, "y", "y");
+        copy_key(&mine_val, &mut mm, "auto_select_pickaxe", "autoSelectPickaxe");
+        p.insert("mine".to_string(), Value::Object(mm));
+    }
+
+    Value::Object(p)
+}
+
+pub fn live_ai_sequence(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "stop", "stop");
+    copy_key(args, &mut p, "loop", "loop");
+    copy_key(args, &mut p, "loop_count", "loopCount");
+    copy_key(args, &mut p, "total_duration_ms", "totalDurationMs");
+    copy_key(args, &mut p, "auto_dodge", "autoDodge");
+    copy_key(args, &mut p, "auto_heal", "autoHeal");
+    copy_key(args, &mut p, "heal_threshold", "healThreshold");
+    copy_key(args, &mut p, "wait_ms", "waitMs");
+    copy_key(args, &mut p, "observe_after", "observeAfter");
+
+    if let Some(steps) = args.get("steps").and_then(Value::as_array) {
+        let mapped: Vec<Value> = steps.iter().map(map_step_obj).collect();
+        p.insert("steps".to_string(), Value::Array(mapped));
+    }
+
+    request_json("POST", "/ai/sequence", Some(&Value::Object(p)))
+}
+
+pub fn live_ai_navigate(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "mode", "mode");
+    copy_key(args, &mut p, "x", "x");
+    copy_key(args, &mut p, "y", "y");
+    copy_key(args, &mut p, "npc_index", "npcIndex");
+    copy_key(args, &mut p, "item_index", "itemIndex");
+    copy_key(args, &mut p, "direction", "direction");
+    copy_key(args, &mut p, "arrival_radius", "arrivalRadius");
+    copy_key(args, &mut p, "preferred_range", "preferredRange");
+    copy_key(args, &mut p, "auto_dodge", "autoDodge");
+    copy_key(args, &mut p, "auto_attack", "autoAttack");
+    copy_key(args, &mut p, "auto_heal", "autoHeal");
+    copy_key(args, &mut p, "heal_threshold", "healThreshold");
+    copy_key(args, &mut p, "duration_ms", "durationMs");
+    copy_key(args, &mut p, "wait_ms", "waitMs");
+    copy_key(args, &mut p, "observe_after", "observeAfter");
+    request_json("POST", "/ai/navigate", Some(&Value::Object(p)))
+}
+
+pub fn live_manage_inventory(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "action", "action");
+    copy_key(args, &mut p, "slot", "slot");
+    copy_key(args, &mut p, "item", "item");
+    copy_key(args, &mut p, "from_container", "fromContainer");
+    copy_key(args, &mut p, "from_slot", "fromSlot");
+    copy_key(args, &mut p, "to_container", "toContainer");
+    copy_key(args, &mut p, "to_slot", "toSlot");
+    copy_key(args, &mut p, "target_slot", "targetSlot");
+    copy_key(args, &mut p, "chest_index", "chestIndex");
+    copy_key(args, &mut p, "count", "count");
+    copy_key(args, &mut p, "loadout", "loadout");
+    request_json("POST", "/player/inventory/manage", Some(&Value::Object(p)))
+}
+
+pub fn live_list_recipes(args: &Value) -> Result<Value, String> {
+    let mut qs = Vec::new();
+    if let Some(q) = args.get("query").and_then(Value::as_str) {
+        let encoded = q.replace(' ', "%20");
+        qs.push(format!("query={encoded}"));
+    }
+    if let Some(co) = args.get("craftable_only").and_then(Value::as_bool) {
+        qs.push(format!("craftableOnly={co}"));
+    }
+    if let Some(lim) = args.get("limit").and_then(Value::as_i64) {
+        qs.push(format!("limit={lim}"));
+    }
+    let path = if qs.is_empty() {
+        "/ai/recipes".to_string()
+    } else {
+        format!("/ai/recipes?{}", qs.join("&"))
+    };
+    request_json("GET", &path, None)
+}
+
+pub fn live_craft(args: &Value) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    copy_key(args, &mut p, "recipe_index", "recipeIndex");
+    copy_key(args, &mut p, "item", "item");
+    copy_key(args, &mut p, "count", "count");
+    request_json("POST", "/ai/craft", Some(&Value::Object(p)))
+}

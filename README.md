@@ -20,7 +20,7 @@
 
 ---
 
-## Tools (71)
+## Tools (80)
 
 ### Inspection, Catalog & History
 | Tool | Description |
@@ -118,6 +118,10 @@
 | `live_hellevator` / `live_npc_houses` | Dig a lined hellevator beside the player or build valid NPC houses live in-game. |
 | `live_give_item` / `live_remove_item` | Give or remove vanilla/modded items (with optional prefix) in the live session. |
 | `live_teleport` / `live_world_control` | Teleport to landmarks/coords, set time/weather/events, heal player, clear enemies, or spawn NPCs/bosses live. |
+| `live_observe` / `live_world_map` | Single-call real-time AI perception snapshot (incl. tactical ASCII grid, enemies, projectiles, gear, mod slots) & full-world ASCII map. |
+| `live_list_skills` / `live_manage_inventory` | Discover built-in skills + modded keybinds; equip/unequip/move/swap/split items, switch loadouts, and manage mod accessory slots. |
+| `live_ai_action` / `live_ai_sequence` / `live_ai_navigate` | Persistent 60-FPS control, timed action choreography timelines (`at_ms`, `if_hp_below`, `loop`), and boss-kiting autopilot with `wait_ms` + `observe_after`. |
+| `live_list_recipes` / `live_craft` | List live vanilla/modded crafting recipes (by station & inventory) and craft items in-game with real ingredient consumption. |
 
 ---
 
